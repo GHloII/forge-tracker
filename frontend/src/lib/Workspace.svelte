@@ -911,14 +911,23 @@
             />Archived</label
           >
         </div>
+        {#snippet archiveIcon(archived: boolean)}
+          <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" aria-hidden="true"><path d="M4 9v11h16V9M3 4h18v5H3z"/>{#if archived}<path d="m9 14 3-3 3 3m-3-3v6"/>{:else}<path d="M9 13h6"/>{/if}</svg>
+        {/snippet}
+        {#if owner && view !== 'Board'}
+          <div class="bulk-bar">
+            <button disabled={busy || pending.tasks > 0 || !selected.size} onclick={bulkArchive}>
+              {@render archiveIcon(showArchived)} {showArchived ? 'Restore' : 'Archive'} selected
+            </button>
+            <button disabled={pending.tasks > 0 || !selected.size} onclick={() => (selected = new Set())}>
+              <Icon name="close" /> Clear
+            </button>
+            <span>{selected.size} selected</span>
+          </div>
+        {/if}
         {#if pending.tasks}
           <LoadingIndicator label="Loading issues…" />
         {:else}
-        {#if selected.size && owner}<div class="bulk-bar">
-            {selected.size} selected<button disabled={busy} onclick={bulkArchive}
-              >{showArchived ? 'Restore' : 'Archive'} selected</button
-            ><button onclick={() => (selected = new Set())}>Clear</button>
-          </div>{/if}
         {#if view === 'Board'}
           <div class="board">
             {#each statuses as status}<section
@@ -999,7 +1008,7 @@
                   {/if}
                   {#if managesProject(item.projectId)}
                     <button disabled={busy} title={item.archived ? 'Restore issue' : 'Archive issue'} aria-label={`${item.archived ? 'Restore' : 'Archive'} ${item.identifier}`} onclick={() => archiveRow(item)}>
-                      <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" aria-hidden="true"><path d="M4 9v11h16V9M3 4h18v5H3z"/>{#if item.archived}<path d="m9 14 3-3 3 3m-3-3v6"/>{:else}<path d="M9 13h6"/>{/if}</svg>
+                      {@render archiveIcon(item.archived)}
                     </button>
                   {/if}
 
