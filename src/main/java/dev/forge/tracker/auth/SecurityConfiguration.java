@@ -16,6 +16,7 @@ import org.springframework.context.annotation.*;
 import org.springframework.core.annotation.Order;
 import org.springframework.core.io.support.PathMatchingResourcePatternResolver;
 import org.springframework.security.authentication.UsernamePasswordAuthenticationToken;
+import org.springframework.security.config.Customizer;
 import org.springframework.security.config.annotation.web.builders.HttpSecurity;
 import org.springframework.security.config.http.SessionCreationPolicy;
 import org.springframework.security.core.context.SecurityContextHolder;
@@ -62,11 +63,7 @@ public class SecurityConfiguration {
             e ->
                 e.authenticationEntryPoint(
                     (req, res, ex) ->
-                        json(
-                            res,
-                            401,
-                            "UNAUTHENTICATED",
-                            "A valid agent bearer token is required.")))
+                        mcpUnauthorized(res, origin, false)))
         .addFilterBefore(
             new OncePerRequestFilter() {
               @Override
@@ -93,7 +90,7 @@ public class SecurityConfiguration {
                   }
                   chain.doFilter(req, res);
                 } catch (Problem ex) {
-                  json(res, 401, "INVALID_TOKEN", "Agent token is invalid, expired or revoked.");
+                  mcpUnauthorized(res, origin, true);
                 } finally {
                   SecurityContextHolder.clearContext();
                 }
@@ -105,6 +102,23 @@ public class SecurityConfiguration {
 
   @Bean
   @Order(2)
+  SecurityFilterChain mcpOAuthEndpoints(HttpSecurity http) throws Exception {
+    return http.securityMatcher(
+            McpOAuthController.AUTHORIZE, McpOAuthController.TOKEN, McpOAuthController.METADATA,
+            "/.well-known/oauth-protected-resource", McpOAuthController.AUTHORIZATION_METADATA,
+            "/login", "/default-ui.css")
+        .csrf(csrf -> csrf.ignoringRequestMatchers(McpOAuthController.TOKEN))
+        .authorizeHttpRequests(auth -> auth.requestMatchers(McpOAuthController.AUTHORIZE)
+            .hasAnyRole("OWNER", "DEVELOPER").anyRequest().permitAll())
+        .formLogin(Customizer.withDefaults())
+        .headers(headers -> headers.contentSecurityPolicy(csp -> csp.policyDirectives(
+            "default-src 'none'; style-src 'self' 'unsafe-inline'; form-action 'self';"
+                + " frame-ancestors 'none'; base-uri 'none'")))
+        .build();
+  }
+
+  @Bean
+  @Order(3)
   SecurityFilterChain browser(HttpSecurity http) throws Exception {
     String contentSecurityPolicy = browserContentSecurityPolicy();
     return http.authorizeHttpRequests(
@@ -182,5 +196,14 @@ public class SecurityConfiguration {
     response.setStatus(status);
     response.setContentType("application/json");
     response.getWriter().write("{\"code\":\"" + code + "\",\"message\":\"" + message + "\"}");
+  }
+
+  private static void mcpUnauthorized(HttpServletResponse response, String origin, boolean invalid)
+      throws IOException {
+    response.setHeader("WWW-Authenticate",
+        "Bearer resource_metadata=\"" + origin + McpOAuthController.METADATA + "\", scope=\""
+            + McpOAuth.SCOPE + "\"" + (invalid ? ", error=\"invalid_token\"" : ""));
+    if (invalid) json(response, 401, "INVALID_TOKEN", "Agent token is invalid, expired or revoked.");
+    else json(response, 401, "UNAUTHENTICATED", "A valid agent bearer token is required.");
   }
 }

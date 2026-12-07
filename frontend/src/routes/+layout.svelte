@@ -7,6 +7,10 @@
   let { children }: { children: Snippet } = $props();
 </script>
 
-<Workspace view={page.data.view ?? 'All Issues'} section={page.data.section ?? 'Account'}>
+{#if page.route.id === '/oauth/approved' || page.route.id === '/oauth/consent'}
   {@render children()}
-</Workspace>
+{:else}
+  <Workspace view={page.data.view ?? 'All Issues'} section={page.data.section ?? 'Account'}>
+    {@render children()}
+  </Workspace>
+{/if}

@@ -14,6 +14,7 @@
     get settings() { return settings; },
   });
   import Icon from './Icon.svelte';
+  import AuthCard from './AuthCard.svelte';
   import LoadingIndicator from './LoadingIndicator.svelte';
   import Markdown from './Markdown.svelte';
   import DescriptionEditor from './DescriptionEditor.svelte';
@@ -126,7 +127,8 @@
     audit = $state<Entry[]>([]),
     auditPage = $state(0);
   let userForm = $state({ username: '', displayName: '', kind: 'DEVELOPER', password: '', account: '' });
-  let freshToken = $state(''), mcpAccountName = $state(''), mcpProjects = $state<number[] | null>(null);
+  let freshToken = $state(''), mcpAccountName = $state(''), mcpProjects = $state<number[] | null>(null),
+    mcpUrl = $state('');
   let projectForm = $state({ key: '', name: '', description: '', repository: '' }),
     projectEditId = $state<number | null>(null),
     projectFormOpen = $state(false);
@@ -679,13 +681,24 @@
   }
   async function loadSettings() {
     await withLoading('settings', async () => {
-      if (!owner) { tokens = await api<Entry[]>('/tokens'); return; }
+      const endpoint = mcpUrl ? Promise.resolve() : loadMcpUrl();
+      if (!owner) {
+        [tokens] = await Promise.all([api<Entry[]>('/tokens'), endpoint]);
+        return;
+      }
       [allUsers, tokens, audit] = await Promise.all([
         api<Person[]>('/users'),
         api<Entry[]>('/tokens'),
         api<Entry[]>(`/audit?page=${auditPage}`),
+        endpoint,
       ]);
     });
+  }
+  async function loadMcpUrl() {
+    const response = await fetch('/.well-known/oauth-protected-resource/mcp').catch(() => null);
+    if (!response?.ok) return;
+    const metadata = await response.json().catch(() => null);
+    if (typeof metadata?.resource === 'string') mcpUrl = metadata.resource;
   }
   async function createUser(event: SubmitEvent) {
     event.preventDefault();
@@ -1196,7 +1209,7 @@
             <div class="token-reveal mcp-result">
               <strong>MCP · {mcpAccountName}</strong>
               <p class="muted">Copy this token now. It is shown only once.</p>
-              <label>Server URL<input readonly value={location.origin + '/mcp'} /></label>
+              <label>Server URL<input readonly value={mcpUrl || location.origin + '/mcp'} /></label>
               <label>Bearer token<textarea readonly value={freshToken} aria-label="MCP bearer token"></textarea></label>
               <div><button onclick={() => run(async () => { await navigator.clipboard.writeText(freshToken); notify('Token copied'); })}>Copy token</button><button class="text-button" onclick={() => freshToken = ''}>Done</button></div>
             </div>
@@ -1220,8 +1233,16 @@
             {@render projectTags(selectedMcpProjects(), ids => mcpProjects = ids)}
           {/snippet}
           {#if settingsTab === 'Account'}<section>
-              <div class="mcp-toolbar"><h2>MCP access</h2>{@render mcpProjectPicker()}<button disabled={busy || !selectedMcpProjects().length} onclick={() => me && connectMcp(me.id, me.username)}>Connect MCP</button></div>
-              <p class="muted">Connect your coding assistant with your project permissions.</p>
+              <div class="mcp-toolbar">
+                <h2>MCP access</h2>
+                {@render mcpProjectPicker()}
+                <button disabled={busy || !selectedMcpProjects().length} onclick={() => me && connectMcp(me.id, me.username)}>Connect using a token</button>
+              </div>
+              <button disabled={busy || !mcpUrl} aria-describedby="mcp-login-help" onclick={() => run(async () => {
+                await navigator.clipboard.writeText(mcpUrl);
+                notify('MCP URL copied');
+              })}>Copy MCP URL</button>
+              <p class="muted" id="mcp-login-help">The connection uses the Forge account you’re signed in to in your browser.</p>
             </section><section>
               <h2>Appearance</h2>
               <p class="muted">Choose how Forge looks on this device.</p>
@@ -1273,7 +1294,7 @@
                       >{user.display_name}</strong
                     ><span class="muted">@{user.username}</span><span class="tag"
                       >{label(user.kind)}</span
-                    ><button class="connect-mcp" disabled={busy || !user.enabled || !selectedMcpProjects().length} onclick={() => connectMcp(user.id, user.display_name)}>Connect MCP</button><button
+                    ><button class="connect-mcp" disabled={busy || !user.enabled || !selectedMcpProjects().length} onclick={() => connectMcp(user.id, user.display_name)}>Connect using a token</button><button
                       disabled={busy || user.id === me?.id}
                       onclick={() =>
                         run(async () => {
@@ -1442,9 +1463,7 @@
     </form>
   </main>
 {:else if invitationToken}
-  <main class="login">
-    <div class="invitation-card">
-      <div class="brand-mark">f</div>
+  <AuthCard>
       <h1>Join a project</h1>
       <p class="muted">
         Accept this invitation as @{me.username}. Your role applies to the invited project only. If
@@ -1461,8 +1480,7 @@
           error = '';
         }}>Back to Forge</button
       >
-    </div>
-  </main>
+  </AuthCard>
 {:else}
   <div class="app-shell">
     <aside class="sidebar">

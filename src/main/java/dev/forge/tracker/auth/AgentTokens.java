@@ -104,6 +104,16 @@ public class AgentTokens {
 
   @Transactional
   public Map<String, Object> connect(Actor actor, long account, List<Long> projects) {
+    return connect(actor, account, projects, " · MCP", null);
+  }
+
+  @Transactional
+  Map<String, Object> connectOAuth(Actor actor, List<Long> projects, String expiresAt) {
+    return connect(actor, actor.id(), projects, " · MCP OAuth", expiresAt);
+  }
+
+  private Map<String, Object> connect(
+      Actor actor, long account, List<Long> projects, String suffix, String expiresAt) {
     if (actor.agent()) throw Problem.forbidden();
     if (actor.id() != account) access.admin(actor);
     var selected = validateProjects(account, projects);
@@ -132,9 +142,9 @@ public class AgentTokens {
             actor,
             agent,
             first,
-            name.substring(0, Math.min(name.length(), 94)) + " · MCP",
+            name.substring(0, Math.min(name.length(), 100 - suffix.length())) + suffix,
             selected.get(first),
-            null);
+            expiresAt);
     long id = ((Number) result.get("id")).longValue();
     db.execute("UPDATE tokens SET permission='MANAGE' WHERE id=?", id);
     for (long project : selected.keySet())

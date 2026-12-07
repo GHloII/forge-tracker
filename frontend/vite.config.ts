@@ -5,6 +5,7 @@ import adapter from '@sveltejs/adapter-static';
 import { vitePreprocess } from '@sveltejs/vite-plugin-svelte';
 export default defineConfig(({ mode }) => {
   const env = loadEnv(mode, '.', 'DEV_');
+  const apiTarget = env.DEV_API_TARGET || 'http://localhost:8080';
   return {
     plugins: [sveltekit({
       preprocess: vitePreprocess(),
@@ -13,7 +14,10 @@ export default defineConfig(({ mode }) => {
       paths: { relative: false },
     }), tailwind()],
     server: {
-      proxy: { '/api': env.DEV_API_TARGET || 'http://localhost:8080' },
+      proxy: {
+        '/api': apiTarget,
+        '/.well-known/oauth-protected-resource': apiTarget,
+      },
       watch: { usePolling: env.DEV_POLLING === 'true' },
     },
   };

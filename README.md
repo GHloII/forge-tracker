@@ -44,6 +44,16 @@ Follow an issue to receive updates independently of assignment. Creators and new
 
 ## MCP
 
+### Sign in with Codex
+
+In Codex, go to **Settings → MCP servers → Add server**. Choose **Streamable HTTP** and enter your Forge MCP URL, such as `https://your-domain/mcp`. Save the server, restart if prompted, and select **Authenticate**. Sign in to Forge and choose the projects Codex may access.
+
+From the CLI, run `codex mcp add forge --url https://your-domain/mcp`. If sign-in does not open automatically, run `codex mcp login forge`.
+
+You can revoke the connection under **Settings → MCP connections** in Forge. Forge issues one-hour access tokens and rotates the refresh token on use. Sign in again after 90 days.
+
+### Connect with a manually issued token
+
 Create an **Agent** participant, grant project access, then create a token under **Settings → Agent tokens**. Save the token when it is displayed; only its SHA-256 hash is stored. Tokens are scoped to one agent and project, can expire, and can be revoked immediately. Their permission cannot exceed current project membership.
 
 Connect a Streamable HTTP MCP client to `https://your-domain/mcp` with `Authorization: Bearer <token>` on every request. Browser sessions do not authenticate MCP. Clients supplying an Origin header must use the configured `PUBLIC_ORIGIN`.

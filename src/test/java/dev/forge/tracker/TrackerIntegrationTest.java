@@ -1012,6 +1012,137 @@ class TrackerIntegrationTest {
     assertThat(assetCount).isPositive();
   }
 
+  @org.junit.jupiter.params.ParameterizedTest
+  @org.junit.jupiter.params.provider.CsvSource({
+    "forge-codex, http://127.0.0.1:3219/callback",
+    "https://chatgpt.com/oauth/codex/client.json, http://127.0.0.1:49317/callback"
+  })
+  void mcpOAuthSignsInScopesTheAgentAndRotatesCredentials(String clientId, String callback)
+      throws Exception {
+    var client = HttpClient.newBuilder()
+        .cookieHandler(new CookieManager(null, CookiePolicy.ACCEPT_ALL)).build();
+    String base = "http://localhost:" + port;
+    var challengeResponse = client.send(
+        HttpRequest.newBuilder(URI.create(base + "/mcp")).GET().build(),
+        HttpResponse.BodyHandlers.ofString());
+    assertThat(challengeResponse.statusCode()).isEqualTo(401);
+    assertThat(challengeResponse.headers().firstValue("WWW-Authenticate").orElseThrow())
+        .contains("/.well-known/oauth-protected-resource/mcp");
+    var resource = client.send(
+        HttpRequest.newBuilder(URI.create(base + "/.well-known/oauth-protected-resource/mcp")).GET().build(),
+        HttpResponse.BodyHandlers.ofString());
+    assertThat(resource.statusCode()).isEqualTo(200);
+    assertThat(json.readTree(resource.body()).path("resource").asText()).isEqualTo("https://localhost/mcp");
+    var metadata = client.send(
+        HttpRequest.newBuilder(URI.create(base + "/.well-known/oauth-authorization-server")).GET().build(),
+        HttpResponse.BodyHandlers.ofString());
+    assertThat(metadata.statusCode()).isEqualTo(200);
+    assertThat(json.readTree(metadata.body()).path("code_challenge_methods_supported").get(0).asText())
+        .isEqualTo("S256");
+    assertThat(json.readTree(metadata.body()).path("client_id_metadata_document_supported").asBoolean())
+        .isTrue();
+
+    String verifier = "a".repeat(43);
+    String challenge = Base64.getUrlEncoder().withoutPadding()
+        .encodeToString(HexFormat.of().parseHex(AgentTokens.hash(verifier)));
+    String parameters = "client_id=" + clientId + "&response_type=code&scope=mcp"
+        + "&redirect_uri=" + callback + "&state=client-state&code_challenge_method=S256"
+        + "&code_challenge=" + challenge;
+    URI consentUrl = URI.create(base + "/oauth/authorize?" + parameters);
+    var signInRedirect = client.send(HttpRequest.newBuilder(consentUrl).GET().build(),
+        HttpResponse.BodyHandlers.ofString());
+    assertThat(signInRedirect.statusCode()).isEqualTo(302);
+    URI loginUrl = URI.create(signInRedirect.headers().firstValue("Location").orElseThrow());
+    var loginPage = client.send(HttpRequest.newBuilder(loginUrl).GET().build(),
+        HttpResponse.BodyHandlers.ofString());
+    var login = postForm(client, loginUrl, "username=" + developer.username()
+        + "&password=password-123456&_csrf=" + formCsrf(loginPage.body()));
+    assertThat(login.statusCode()).isEqualTo(302);
+    var consent = client.send(HttpRequest.newBuilder(
+        URI.create(login.headers().firstValue("Location").orElseThrow())).GET().build(),
+        HttpResponse.BodyHandlers.ofString());
+    assertThat(consent.statusCode()).isEqualTo(200);
+    assertThat(consent.body()).contains("invitation-card", "Projects Codex can access",
+            developer.username(), "value=\"" + project + "\"")
+        .doesNotContain("value=\"" + isolated + "\"", "forge-oauth-");
+    var invalidRedirect = client.send(HttpRequest.newBuilder(URI.create(
+        consentUrl.toString().replace(callback, "https://invalid.example/callback"))).GET().build(),
+        HttpResponse.BodyHandlers.ofString());
+    assertThat(invalidRedirect.statusCode()).isEqualTo(400);
+    assertThat(invalidRedirect.headers().firstValue("Location")).isEmpty();
+    URI authorize = URI.create(base + "/oauth/authorize");
+    assertThat(postForm(client, authorize, parameters + "&decision=allow&project=" + project).statusCode())
+        .isEqualTo(403);
+    String approval = parameters + "&decision=allow&_csrf=" + formCsrf(consent.body());
+    assertThat(postForm(client, authorize, approval + "&project=" + isolated).statusCode()).isEqualTo(403);
+    var denied = postForm(client, authorize, parameters + "&decision=deny&_csrf=" + formCsrf(consent.body()));
+    assertThat(denied.statusCode()).isEqualTo(303);
+    assertThat(denied.headers().firstValue("Location").orElseThrow())
+        .startsWith(callback + "?").contains("error=access_denied");
+    assertThat(denied.headers().firstValue("Refresh")).isEmpty();
+    var approved = postForm(client, authorize, approval + "&project=" + project);
+    assertThat(approved.statusCode()).isEqualTo(200);
+    assertThat(approved.headers().firstValue("Cache-Control")).contains("no-store");
+    assertThat(approved.headers().firstValue("Location")).isEmpty();
+    assertThat(approved.body()).contains("Access approved", "Returning to Codex", "invitation-card")
+        .doesNotContain("<button", "<form", "code_challenge");
+    String refreshHeader = approved.headers().firstValue("Refresh").orElseThrow();
+    assertThat(refreshHeader).startsWith("2; url=");
+    String location = refreshHeader.substring("2; url=".length());
+    assertThat(location).startsWith(callback + "?").contains("state=client-state", "iss=");
+    String code = URI.create(location).getQuery().split("code=", 2)[1];
+
+    URI tokenUrl = URI.create(base + "/oauth/token");
+    String exchange = "grant_type=authorization_code&client_id=" + clientId + "&redirect_uri=" + callback + "&code=" + code;
+    assertThat(postForm(client, tokenUrl, exchange + "&code_verifier=" + "b".repeat(43)).statusCode())
+        .isEqualTo(400);
+    assertThat(postForm(client, tokenUrl,
+        exchange + "&code_verifier=" + verifier + "&resource=https://invalid.example/mcp").statusCode())
+        .isEqualTo(400);
+    assertThat(postForm(client, tokenUrl,
+        exchange.replace(callback, "http://127.0.0.1:49528/callback") + "&code_verifier=" + verifier).statusCode())
+        .isEqualTo(400);
+    var issued = postForm(client, tokenUrl,
+        exchange + "&code_verifier=" + verifier + "&resource=https://localhost/mcp");
+    assertThat(issued.statusCode()).isEqualTo(200);
+    assertThat(issued.headers().firstValue("Cache-Control")).contains("no-store");
+    assertThat(postForm(client, tokenUrl, exchange + "&code_verifier=" + verifier).statusCode())
+        .isEqualTo(400);
+    JsonNode credentials = json.readTree(issued.body());
+    String oauthAccess = credentials.path("access_token").asText();
+    Actor connected = tokens.authenticate(oauthAccess);
+    assertThat(connected.agent()).isTrue();
+    access.require(connected, project, Access.Permission.WRITE);
+    assertThatThrownBy(() -> access.require(connected, isolated, Access.Permission.READ)).isInstanceOf(Problem.class);
+    assertThatThrownBy(() -> access.require(connected, project, Access.Permission.APPROVE)).isInstanceOf(Problem.class);
+    assertThat(mcpSession(oauthAccess)).isNotBlank();
+
+    String refresh = "grant_type=refresh_token&client_id=" + clientId + "&refresh_token=";
+    String initialRefresh = credentials.path("refresh_token").asText();
+    String otherClient = clientId.equals("forge-codex")
+        ? "https://chatgpt.com/oauth/codex/client.json" : "forge-codex";
+    assertThat(postForm(client, tokenUrl,
+        refresh.replace(clientId, otherClient) + initialRefresh).statusCode()).isEqualTo(400);
+    var refreshed = postForm(client, tokenUrl, refresh + initialRefresh);
+    assertThat(refreshed.statusCode()).isEqualTo(200);
+    String nextAccess = json.readTree(refreshed.body()).path("access_token").asText();
+    assertThat(tokens.authenticate(nextAccess).tokenId()).isEqualTo(connected.tokenId());
+    assertThatThrownBy(() -> tokens.authenticate(oauthAccess)).isInstanceOf(Problem.class);
+    assertThat(postForm(client, tokenUrl, refresh + initialRefresh).statusCode()).isEqualTo(400);
+    assertThatThrownBy(() -> tokens.authenticate(nextAccess)).isInstanceOf(Problem.class);
+  }
+
+  private static String formCsrf(String body) {
+    var input = java.util.regex.Pattern.compile("name=\"_csrf\"[^>]*value=\"([^\"]+)\"").matcher(body);
+    assertThat(input.find()).isTrue();
+    return input.group(1);
+  }
+
+  private static HttpResponse<String> postForm(HttpClient client, URI url, String body) throws Exception {
+    return client.send(HttpRequest.newBuilder(url).header("Content-Type", "application/x-www-form-urlencoded")
+        .POST(HttpRequest.BodyPublishers.ofString(body)).build(), HttpResponse.BodyHandlers.ofString());
+  }
+
   @Test
   void browserSessionRequiresCsrfAndServesRealApi() throws Exception {
     var cookies = new CookieManager(null, CookiePolicy.ACCEPT_ALL);
