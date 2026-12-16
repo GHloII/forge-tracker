@@ -24,6 +24,7 @@
   font-synthesis: none;
   color: var(--text);
   background: var(--bg);
+  font-size: 0.875rem;
 }
 :root[data-theme='light'] {
   color-scheme: light;
