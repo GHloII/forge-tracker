@@ -290,8 +290,9 @@ class TrackerIntegrationTest {
         .isInstanceOf(Problem.class);
     roles.update(owner, project, role, "Lead designer", "MANAGE");
     access.require(developer, project, Access.Permission.MANAGE);
+    access.require(developer, project, Access.Permission.APPROVE);
     tasks.create(developer, project, input("Allowed"));
-    assertThatThrownBy(() -> access.require(developer, project, Access.Permission.APPROVE))
+    assertThatThrownBy(() -> access.require(developer, isolated, Access.Permission.APPROVE))
         .isInstanceOf(Problem.class);
     roles.assign(owner, project, agent.id(), role);
     access.require(agent, project, Access.Permission.WRITE);
@@ -352,8 +353,18 @@ class TrackerIntegrationTest {
     assertThatThrownBy(
             () -> tasks.approve(developer, pending.identifier(), pending.version(), "REJECTED", ""))
         .isInstanceOf(Problem.class);
+    roles.assign(owner, project, developer.id(), defaultRole("MANAGE"));
+    projects.bindAgent(owner, agent.id(), developer.id());
+    projects.member(owner, project, agent.id(), "MANAGE");
+    db.execute("UPDATE tokens SET permission='MANAGE' WHERE id=?", agent.tokenId());
+    Task managerReview = tasks.create(agent, project, input("Proposal for the project manager"));
+    assertThat(db.list(Long.class, "SELECT user_id FROM notifications WHERE task_id=?", managerReview.id()))
+        .containsExactlyInAnyOrder(owner.id(), developer.id());
+    assertThatThrownBy(
+            () -> tasks.approve(agent, managerReview.identifier(), managerReview.version(), "APPROVED", ""))
+        .isInstanceOf(Problem.class);
     Task task =
-        tasks.approve(owner, pending.identifier(), pending.version(), "APPROVED", "Proceed");
+        tasks.approve(developer, pending.identifier(), pending.version(), "APPROVED", "Proceed");
     task = tasks.assign(agent, task.identifier(), task.version(), agent.id());
     task = tasks.transition(agent, task.identifier(), task.version(), "READY");
     task = tasks.transition(agent, task.identifier(), task.version(), "IN_PROGRESS");
@@ -362,6 +373,8 @@ class TrackerIntegrationTest {
     task = tasks.transition(agent, task.identifier(), task.version(), "IN_REVIEW");
     Task review = task;
     assertThatThrownBy(() -> tasks.transition(agent, review.identifier(), review.version(), "DONE"))
+        .isInstanceOf(Problem.class);
+    assertThatThrownBy(() -> tasks.transition(developer, review.identifier(), review.version(), "DONE"))
         .isInstanceOf(Problem.class);
     task = tasks.transition(owner, task.identifier(), task.version(), "IN_PROGRESS");
     assertThat(task.status()).isEqualTo("IN_PROGRESS");
@@ -578,7 +591,7 @@ class TrackerIntegrationTest {
   }
 
   @Test
-  void projectManagersCanAssignOthersWithoutGainingApprovalOrCrossProjectAccess() throws Exception {
+  void projectManagersCanAssignAndApproveOnlyInTheirProjects() throws Exception {
     long leadRole = roles.create(owner, project, "Team lead", "MANAGE");
     roles.assign(owner, project, developer.id(), leadRole);
     Task proposal = tasks.create(other, project, input("Managed assignment"));
@@ -597,11 +610,21 @@ class TrackerIntegrationTest {
     Task unassigned = tasks.assign(developer, proposal.identifier(), reassigned.version(), null);
     assertThat(unassigned.assigneeId()).isNull();
     assertThatThrownBy(() -> tasks.assign(other, proposal.identifier(), unassigned.version(), developer.id())).isInstanceOf(Problem.class);
-    assertThatThrownBy(() -> tasks.approve(developer, proposal.identifier(), unassigned.version(), "APPROVED", "")).isInstanceOf(Problem.class);
+    mvc.perform(org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post("/api/tasks/" + proposal.identifier() + "/approval")
+        .contentType("application/json")
+        .content(json.writeValueAsString(Map.of("version", unassigned.version(), "decision", "APPROVED")))
+        .with(org.springframework.security.test.web.servlet.request.SecurityMockMvcRequestPostProcessors.user(developer.username()))
+        .with(org.springframework.security.test.web.servlet.request.SecurityMockMvcRequestPostProcessors.csrf()))
+        .andExpect(org.springframework.test.web.servlet.result.MockMvcResultMatchers.status().isOk())
+        .andExpect(org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath("$.approval").value("APPROVED"));
     Task privateTask = tasks.create(owner, isolated, input("Other project"));
     assertThatThrownBy(() -> tasks.assign(developer, privateTask.identifier(), privateTask.version(), other.id())).isInstanceOf(Problem.class);
+    projects.member(owner, isolated, developer.id(), "WRITE");
+    assertThatThrownBy(() -> tasks.approve(developer, privateTask.identifier(), privateTask.version(), "APPROVED", ""))
+        .isInstanceOf(Problem.class);
+    int approvedVersion = tasks.get(developer, proposal.identifier()).version();
     roles.update(owner, project, leadRole, "Team lead", "READ");
-    assertThatThrownBy(() -> tasks.assign(developer, proposal.identifier(), unassigned.version(), other.id())).isInstanceOf(Problem.class);
+    assertThatThrownBy(() -> tasks.assign(developer, proposal.identifier(), approvedVersion, other.id())).isInstanceOf(Problem.class);
   }
 
   @Test

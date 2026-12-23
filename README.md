@@ -151,8 +151,10 @@ remain under the global **Settings** menu.
 Each project starts with Viewer (READ), Developer (WRITE) and Manager (MANAGE) roles.
 Owners can create and edit custom roles with their own names and one of those
 permission levels. Role changes immediately update current members, including agent
-access, and affect pending invitations. MANAGE permits task management; it never
-grants approval, invitation, role management or workspace administration rights.
+access, and affect pending invitations. MANAGE includes WRITE permissions and
+allows task management. Human members with MANAGE can also review pending proposals
+in that project. Workspace owners can review proposals across projects and handle
+invitations, role management, workspace administration, and marking issues Done.
 
 Create a link under **Project settings → Invitations**, choosing a project role.
 Copy it when it appears. Links expire after seven days, work once and can be revoked.

@@ -1025,7 +1025,7 @@
                     </button>
                   {/if}
 
-                  {#if item.approval === 'PENDING' && owner && !item.archived}
+                  {#if item.approval === 'PENDING' && managesProject(item.projectId) && !item.archived}
                     <button class="quick-approve" disabled={busy} title={`Approve ${item.identifier}`} aria-label={`Approve ${item.identifier}`} onclick={() => { rowFeedback = ''; void reviewRow(item, 'APPROVED'); }}><Icon name="check" /> <span>Approve</span></button>
                     <button disabled={busy} title={`Request changes to ${item.identifier}`} aria-label={`Request changes to ${item.identifier}`} onclick={() => startRowReview(item, 'CHANGES_REQUESTED')}><Icon name="refresh" /></button>
                     <button class="danger-text" disabled={busy} title={`Reject ${item.identifier}`} aria-label={`Reject ${item.identifier}`} onclick={() => startRowReview(item, 'REJECTED')}><Icon name="close" /></button>
@@ -1728,7 +1728,7 @@
             />
           </div>
         {/if}
-        {#if task.approval === 'PENDING' && owner && !task.archived}<section class="approval-box">
+        {#if task.approval === 'PENDING' && canManage && !task.archived}<section class="approval-box">
             <h2>Review proposal <span class="muted">· revision {task.revision}</span></h2>
             <p>Review the scope above before allowing implementation.</p>
             <textarea

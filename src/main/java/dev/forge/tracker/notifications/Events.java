@@ -32,7 +32,13 @@ public class Events {
         db.list(Long.class, "SELECT user_id FROM subscriptions WHERE task_id=?", task.id()));
     users.addAll(Arrays.stream(recipients).filter(Objects::nonNull).toList());
     if (reviewers)
-      users.addAll(db.list(Long.class, "SELECT id FROM users WHERE kind='OWNER' AND enabled=1"));
+      users.addAll(
+          db.list(
+              Long.class,
+              "SELECT u.id FROM users u WHERE u.enabled=1 AND (u.kind='OWNER' OR"
+                  + " (u.kind='DEVELOPER' AND EXISTS(SELECT 1 FROM members m WHERE m.user_id=u.id"
+                  + " AND m.project_id=? AND m.permission='MANAGE')))",
+              task.projectId()));
     var mentions = Pattern.compile("(?<![\\w@])@([A-Za-z0-9_.-]{1,40})").matcher(detail);
     while (mentions.find())
       db.optional(

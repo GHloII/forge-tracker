@@ -23,6 +23,10 @@ public class Access {
 
   public void require(Actor actor, long project, Permission permission) {
     if (actor == null) throw Problem.forbidden();
+    if (permission == Permission.APPROVE) {
+      if (actor.agent() || actor.tokenId() != null) throw Problem.forbidden();
+      permission = Permission.MANAGE;
+    }
     if (actor.agent()) {
       long account =
           db.optional(
@@ -35,8 +39,7 @@ public class Access {
       require(new Actor(account, "", kind, null, null, null), project, permission);
     }
     if (actor.owner()) return;
-    if (permission == Permission.APPROVE || permission == Permission.ADMIN)
-      throw Problem.forbidden();
+    if (permission == Permission.ADMIN) throw Problem.forbidden();
     if (actor.tokenId() != null) {
       var token =
           db.rows(
