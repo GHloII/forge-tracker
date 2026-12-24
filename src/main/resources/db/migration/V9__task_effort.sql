@@ -1,0 +1,1 @@
+ALTER TABLE tasks ADD COLUMN effort TEXT CHECK (effort IN ('SMALL', 'MEDIUM', 'LARGE'));

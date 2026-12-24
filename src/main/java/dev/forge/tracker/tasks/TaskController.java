@@ -26,6 +26,7 @@ public class TaskController {
       @RequestParam(required = false) String priority,
       @RequestParam(required = false) String type,
       @RequestParam(required = false) Long assignee,
+      @RequestParam(required = false) Long creator,
       @RequestParam(required = false) String category,
       @RequestParam(required = false) String label,
       @RequestParam(defaultValue = "false") boolean subscribed,
@@ -43,6 +44,7 @@ public class TaskController {
             priority,
             type,
             assignee,
+            creator,
             category,
             label,
             subscribed,
@@ -65,6 +67,8 @@ public class TaskController {
   public record Archive(int version, boolean archived) {}
 
   public record Version(int version) {}
+
+  public record RevisionMove(int version, TaskService.RevisionDirection direction) {}
 
   public record Comment(String body) {}
 
@@ -145,9 +149,20 @@ public class TaskController {
     return tasks.revisions(identity.actor(auth), id, page);
   }
 
+  @PostMapping("/{id}/revisions")
+  public Object moveRevision(Authentication auth, @PathVariable String id, @RequestBody RevisionMove move) {
+    return tasks.moveRevision(identity.actor(auth), id, move.version(), move.direction());
+  }
+
   @GetMapping("/{id}/revisions/{revision}")
   public Object revision(Authentication auth, @PathVariable String id, @PathVariable int revision) {
     return tasks.revision(identity.actor(auth), id, revision);
+  }
+
+  @PostMapping("/{id}/revisions/{revision}/restore")
+  public Object restoreRevision(
+      Authentication auth, @PathVariable String id, @PathVariable int revision, @RequestBody Version input) {
+    return tasks.restoreRevision(identity.actor(auth), id, input.version(), revision);
   }
 
   @PostMapping("/{id}/comments")

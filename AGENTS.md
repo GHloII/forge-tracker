@@ -4,6 +4,7 @@ Java 21 / Spring Boot / JdbcClient / SQLite / Flyway backend; Svelte / TypeScrip
 
 - Keep user data, tokens and credentials out of commits and logs.
 - Read additional instructions only when their scope applies. Do not load every instruction file at startup.
+- Increment the app version when shipping changes to the app, and record the changes in `CHANGELOG.md` under the new version. Use a patch increment for fixes, a minor increment for backward-compatible features, and a major increment for breaking changes. Run `npm version <version> --no-git-tag-version` in `frontend` to keep `package.json` and `package-lock.json` in sync. Gradle reads the version from `frontend/package.json`.
 
 ## Small, direct UI changes
 

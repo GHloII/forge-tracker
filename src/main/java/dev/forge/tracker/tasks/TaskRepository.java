@@ -29,6 +29,7 @@ public class TaskRepository {
       String priority,
       String type,
       Long assignee,
+      Long creator,
       String category,
       String label,
       boolean subscribed,
@@ -36,6 +37,14 @@ public class TaskRepository {
       String sort,
       int page,
       int size) {
+    public Filter(
+        Long project, String query, String status, String approval, String priority, String type,
+        Long assignee, String category, String label, boolean subscribed, boolean archived,
+        String sort, int page, int size) {
+      this(project, query, status, approval, priority, type, assignee, null, category, label,
+          subscribed, archived, sort, page, size);
+    }
+
     public Filter {
       if (page < 0 || page > 100000 || size < 1 || size > 100)
         throw Problem.bad("Page must be nonnegative; size must be 1-100.");
@@ -78,6 +87,7 @@ public class TaskRepository {
     append(sql, args, "t.priority", filter.priority());
     append(sql, args, "t.type", filter.type());
     append(sql, args, "t.assignee_id", filter.assignee());
+    append(sql, args, "t.creator_id", filter.creator());
     append(sql, args, "t.category", filter.category());
     if (filter.label() != null && !filter.label().isBlank()) {
       sql.append(" AND EXISTS(SELECT 1 FROM json_each(t.labels) WHERE value=?)");

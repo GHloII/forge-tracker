@@ -5,7 +5,22 @@ plugins {
 }
 
 group = 'dev.forge'
-version = '1.0.0'
+version = new groovy.json.JsonSlurper().parse(file('frontend/package.json')).version
+
+def buildInfoRoot = layout.buildDirectory.dir('forge-build-info')
+springBoot {
+    buildInfo {
+        excludes = ['time']
+    }
+}
+tasks.named('bootBuildInfo') {
+    destinationDir.set(buildInfoRoot.map { it.dir('META-INF') })
+}
+sourceSets.main.output.dir([builtBy: tasks.named('bootBuildInfo')], buildInfoRoot)
+tasks.named('bootJar') {
+    archiveFileName = 'forge-tracker.jar'
+}
+
 java { toolchain { languageVersion = JavaLanguageVersion.of(21) } }
 repositories { mavenCentral() }
 dependencies {
@@ -52,7 +67,9 @@ tasks.named('processResources') {
 tasks.register('bootRunBackend', org.springframework.boot.gradle.tasks.run.BootRun) {
     group = 'application'
     description = 'Runs the backend only, alongside the Vite development server.'
+    dependsOn tasks.named('bootBuildInfo')
     mainClass = 'dev.forge.tracker.TrackerApplication'
-    classpath = files(sourceSets.main.output.classesDirs, sourceSets.main.resources.srcDirs, configurations.runtimeClasspath)
+    classpath = files(sourceSets.main.output.classesDirs, sourceSets.main.resources.srcDirs,
+            buildInfoRoot, configurations.runtimeClasspath)
     javaLauncher = javaToolchains.launcherFor(java.toolchain)
 }

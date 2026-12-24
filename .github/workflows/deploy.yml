@@ -40,7 +40,7 @@ jobs:
         run: |
           mkdir /tmp/forge-runtime
           cp deploy/Dockerfile /tmp/forge-runtime/Dockerfile
-          cp build/libs/forge-tracker-1.0.0.jar /tmp/forge-runtime/app.jar
+          cp build/libs/forge-tracker.jar /tmp/forge-runtime/app.jar
           docker build --tag forge-tracker:${{ github.sha }} /tmp/forge-runtime
           docker save forge-tracker:${{ github.sha }} | gzip -1 > /tmp/forge-image.tar.gz
       - name: Deploy and check public HTTPS

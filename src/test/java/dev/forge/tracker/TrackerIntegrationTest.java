@@ -17,6 +17,7 @@ import java.util.*;
 import java.util.concurrent.*;
 import org.junit.jupiter.api.*;
 import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.boot.info.BuildProperties;
 import org.springframework.boot.test.context.SpringBootTest;
 import org.springframework.boot.test.web.server.LocalServerPort;
 import org.springframework.test.context.DynamicPropertyRegistry;
@@ -61,6 +62,7 @@ class TrackerIntegrationTest {
   @Autowired MarkdownImport importer;
   @Autowired Attachments attachments;
   @Autowired ObjectMapper json;
+  @Autowired BuildProperties build;
   @Autowired org.springframework.test.web.servlet.MockMvc mvc;
   @LocalServerPort int port;
   Actor owner, developer, other, agent;
@@ -95,6 +97,26 @@ class TrackerIntegrationTest {
     token =
         (String) tokens.create(owner, agentId, project, "Coding agent", "WRITE", null).get("token");
     agent = tokens.authenticate(token);
+  }
+
+  @Test
+  void projectContextLooksUpKeysAndIdsWithoutExposingPrivateKeys() throws Exception {
+    var requester = org.springframework.security.test.web.servlet.request.SecurityMockMvcRequestPostProcessors
+        .user(developer.username());
+    String key = db.one(String.class, "SELECT key FROM projects WHERE id=?", project);
+    for (String reference : List.of(String.valueOf(project), key.toLowerCase(Locale.ROOT))) {
+      mvc.perform(org.springframework.test.web.servlet.request.MockMvcRequestBuilders
+          .get("/api/projects/{reference}", reference).with(requester))
+          .andExpect(org.springframework.test.web.servlet.result.MockMvcResultMatchers.status().isOk())
+          .andExpect(org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath("$.project.key").value(key));
+    }
+    String privateKey = db.one(String.class, "SELECT key FROM projects WHERE id=?", isolated);
+    for (String reference : List.of(privateKey, "NOPE999999")) {
+      mvc.perform(org.springframework.test.web.servlet.request.MockMvcRequestBuilders
+          .get("/api/projects/{reference}", reference).with(requester))
+          .andExpect(org.springframework.test.web.servlet.result.MockMvcResultMatchers.status().isNotFound())
+          .andExpect(org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath("$.code").value("NOT_FOUND"));
+    }
   }
 
   @Test
@@ -339,7 +361,7 @@ class TrackerIntegrationTest {
   }
 
   @Test
-  void approvalAndWorkflowInvariants() {
+  void approvalAndWorkflowInvariants() throws Exception {
     Task pending = tasks.create(agent, project, input("Agent proposal"));
     assertThat(pending.approval()).isEqualTo("PENDING");
     assertThat(pending.status()).isEqualTo("BACKLOG");
@@ -354,6 +376,10 @@ class TrackerIntegrationTest {
             () -> tasks.approve(developer, pending.identifier(), pending.version(), "REJECTED", ""))
         .isInstanceOf(Problem.class);
     roles.assign(owner, project, developer.id(), defaultRole("MANAGE"));
+    Task offProject = tasks.create(owner, isolated, input("Another project's issue"));
+    Task approvedOffProject = tasks.approve(owner, offProject.identifier(), offProject.version(), "APPROVED", "");
+    assertThatThrownBy(() -> tasks.transition(developer, approvedOffProject.identifier(), approvedOffProject.version(), "DONE"))
+        .isInstanceOf(Problem.class);
     projects.bindAgent(owner, agent.id(), developer.id());
     projects.member(owner, project, agent.id(), "MANAGE");
     db.execute("UPDATE tokens SET permission='MANAGE' WHERE id=?", agent.tokenId());
@@ -374,15 +400,134 @@ class TrackerIntegrationTest {
     Task review = task;
     assertThatThrownBy(() -> tasks.transition(agent, review.identifier(), review.version(), "DONE"))
         .isInstanceOf(Problem.class);
-    assertThatThrownBy(() -> tasks.transition(developer, review.identifier(), review.version(), "DONE"))
+    assertThatThrownBy(() -> tasks.transition(other, review.identifier(), review.version(), "DONE"))
         .isInstanceOf(Problem.class);
     task = tasks.transition(owner, task.identifier(), task.version(), "IN_PROGRESS");
     assertThat(task.status()).isEqualTo("IN_PROGRESS");
     task = tasks.transition(agent, task.identifier(), task.version(), "IN_REVIEW");
-    task = tasks.transition(owner, task.identifier(), task.version(), "DONE");
-    assertThat(task.status()).isEqualTo("DONE");
+    mvc.perform(org.springframework.test.web.servlet.request.MockMvcRequestBuilders
+        .post("/api/tasks/" + task.identifier() + "/status")
+        .contentType("application/json")
+        .content(json.writeValueAsString(Map.of("version", task.version(), "status", "DONE")))
+        .with(org.springframework.security.test.web.servlet.request.SecurityMockMvcRequestPostProcessors.user(developer.username()))
+        .with(org.springframework.security.test.web.servlet.request.SecurityMockMvcRequestPostProcessors.csrf()))
+        .andExpect(org.springframework.test.web.servlet.result.MockMvcResultMatchers.status().isOk())
+        .andExpect(org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath("$.status").value("DONE"));
+    task = tasks.get(owner, task.identifier());
     assertThat(tasks.transition(owner, task.identifier(), task.version(), "READY").status())
         .isEqualTo("READY");
+  }
+
+  @Test
+  void effortIsOptionalPlanningMetadataAndOlderClientsPreserveIt() {
+    TaskInput input = input("Estimate work");
+    Task task = tasks.create(owner, project, new TaskInput(
+        input.title(), input.description(), input.type(), input.priority(), input.category(),
+        input.labels(), "SMALL"));
+    assertThat(task.effort()).isEqualTo("SMALL");
+    task = tasks.approve(owner, task.identifier(), task.version(), "APPROVED", "");
+    int revision = task.revision();
+    task = tasks.update(owner, task.identifier(), task.version(), input);
+    assertThat(task.effort()).isEqualTo("SMALL");
+    task = tasks.update(owner, task.identifier(), task.version(), new TaskInput(
+        input.title(), input.description(), input.type(), input.priority(), input.category(),
+        input.labels(), "NONE"));
+    assertThat(task.effort()).isNull();
+    assertThat(task.approval()).isEqualTo("APPROVED");
+    assertThat(task.revision()).isEqualTo(revision);
+  }
+
+  @Test
+  void requirementsCanBeUndoneAndRedoneWithoutReusingApproval() throws Exception {
+    var undo = TaskService.RevisionDirection.UNDO;
+    var redo = TaskService.RevisionDirection.REDO;
+    Task first = tasks.create(developer, project,
+        new TaskInput("First", "Original requirements", "BUG", "LOW", "Planning", List.of()));
+    Task second = tasks.update(developer, first.identifier(), first.version(), input("Second"));
+    Task third = tasks.update(developer, first.identifier(), second.version(),
+        new TaskInput("Third", "Final requirements", "FEATURE", "HIGH", "", List.of("keep"), "LARGE"));
+    Task approved = tasks.approve(owner, first.identifier(), third.version(), "APPROVED", "");
+    assertThatThrownBy(() -> tasks.moveRevision(developer, first.identifier(), third.version(), undo))
+        .isInstanceOf(Problem.class);
+    assertThatThrownBy(() -> tasks.moveRevision(other, first.identifier(), approved.version(), undo))
+        .isInstanceOf(Problem.class);
+
+    String endpoint = "/api/tasks/" + first.identifier() + "/revisions";
+    mvc.perform(org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post(endpoint)
+        .contentType("application/json")
+        .content(json.writeValueAsString(Map.of("version", approved.version(), "direction", "UNDO")))
+        .with(org.springframework.security.test.web.servlet.request.SecurityMockMvcRequestPostProcessors.user(developer.username()))
+        .with(org.springframework.security.test.web.servlet.request.SecurityMockMvcRequestPostProcessors.csrf()))
+        .andExpect(org.springframework.test.web.servlet.result.MockMvcResultMatchers.status().isOk())
+        .andExpect(org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath("$.title").value("Second"))
+        .andExpect(org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath("$.approval").value("PENDING"));
+
+    Task undone = tasks.get(developer, first.identifier());
+    assertThat(undone.revision()).isEqualTo(third.revision() + 1);
+    assertThat(undone.status()).isEqualTo("BACKLOG");
+    assertThat(undone.priority()).isEqualTo("HIGH");
+    assertThat(undone.effort()).isEqualTo("LARGE");
+    assertThat(undone.labels()).contains("keep");
+    Task oldest = tasks.moveRevision(developer, first.identifier(), undone.version(), undo);
+    assertThat(oldest.title()).isEqualTo("First");
+    assertThat(oldest.description()).isEqualTo("Original requirements");
+    assertThat(oldest.type()).isEqualTo("BUG");
+    assertThat(oldest.category()).isEqualTo("Planning");
+    assertThatThrownBy(() -> tasks.moveRevision(developer, first.identifier(), oldest.version(), undo))
+        .isInstanceOf(Problem.class).hasMessage("Nothing to undo.");
+
+    Task replayed = tasks.moveRevision(developer, first.identifier(), oldest.version(), redo);
+    assertThat(replayed.title()).isEqualTo("Second");
+    Task newest = tasks.moveRevision(developer, first.identifier(), replayed.version(), redo);
+    assertThat(newest.title()).isEqualTo("Third");
+    assertThat(tasks.details(developer, first.identifier()).get("approvals").toString())
+        .contains("APPROVED");
+    assertThatThrownBy(() -> tasks.moveRevision(developer, first.identifier(), newest.version(), redo))
+        .isInstanceOf(Problem.class).hasMessage("Nothing to redo.");
+
+    Task rewind = tasks.moveRevision(developer, first.identifier(), newest.version(), undo);
+    Task branch = tasks.update(developer, first.identifier(), rewind.version(), input("New direction"));
+    assertThatThrownBy(() -> tasks.moveRevision(developer, first.identifier(), branch.version(), redo))
+        .isInstanceOf(Problem.class).hasMessage("Nothing to redo.");
+    assertThat(tasks.moveRevision(developer, first.identifier(), branch.version(), undo).title())
+        .isEqualTo("Second");
+    assertThat(tasks.revision(developer, first.identifier(), third.revision()))
+        .containsEntry("title", "Third");
+  }
+
+  @Test
+  void anySavedRevisionCanBeRestoredAndTheRestoreCanBeUndone() throws Exception {
+    Task first = tasks.create(developer, project, input("First requirements"));
+    Task second = tasks.update(developer, first.identifier(), first.version(), input("Second requirements"));
+    Task third = tasks.update(developer, first.identifier(), second.version(), input("Third requirements"));
+    String path = "/api/tasks/" + first.identifier() + "/revisions/" + first.revision() + "/restore";
+    var request = org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post(path)
+        .contentType("application/json")
+        .content(json.writeValueAsString(Map.of("version", third.version())))
+        .with(org.springframework.security.test.web.servlet.request.SecurityMockMvcRequestPostProcessors.user(developer.username()))
+        .with(org.springframework.security.test.web.servlet.request.SecurityMockMvcRequestPostProcessors.csrf());
+    mvc.perform(request)
+        .andExpect(org.springframework.test.web.servlet.result.MockMvcResultMatchers.status().isOk())
+        .andExpect(org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath("$.title").value(first.title()))
+        .andExpect(org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath("$.revision").value(third.revision() + 1));
+    Task restored = tasks.get(developer, first.identifier());
+    Task undone = tasks.moveRevision(developer, first.identifier(), restored.version(), TaskService.RevisionDirection.UNDO);
+    assertThat(undone.title()).isEqualTo(third.title());
+    assertThat(tasks.moveRevision(developer, first.identifier(), undone.version(), TaskService.RevisionDirection.REDO).title())
+        .isEqualTo(first.title());
+    assertThat(tasks.revision(developer, first.identifier(), second.revision()))
+        .containsEntry("title", second.title());
+  }
+
+  @Test
+  void issueDescriptionsAcceptLongMarkdownAndReportTheirOwnLimit() {
+    String markdown = "## Requirements\n".repeat(62_500);
+    Task task = tasks.create(owner, project,
+        new TaskInput("Long issue", markdown, null, null, null, null));
+    assertThat(task.description()).isEqualTo(markdown);
+    assertThatThrownBy(() -> new TaskInput("Too long", markdown + "!", null, null, null, null))
+        .isInstanceOf(Problem.class)
+        .hasMessageContaining("Description must contain at most 1,000,000 characters");
   }
 
   @Test
@@ -659,6 +804,22 @@ class TrackerIntegrationTest {
   }
 
   @Test
+  void issueListFiltersCreatedIssuesIndependentlyOfAssignee() throws Exception {
+    Task authored = tasks.create(developer, project, input("My unassigned issue"));
+    Task assigned = tasks.create(owner, project, input("Someone else's issue"));
+    tasks.assign(owner, assigned.identifier(), assigned.version(), developer.id());
+    tasks.create(owner, isolated, input("Private issue"));
+
+    var list = org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get("/api/tasks")
+        .param("creator", String.valueOf(developer.id()))
+        .with(org.springframework.security.test.web.servlet.request.SecurityMockMvcRequestPostProcessors.user(developer.username()));
+    mvc.perform(list)
+        .andExpect(org.springframework.test.web.servlet.result.MockMvcResultMatchers.status().isOk())
+        .andExpect(org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath("$.total").value(1))
+        .andExpect(org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath("$.items[0].identifier").value(authored.identifier()));
+  }
+
+  @Test
   void sqliteConstraintsMigrationsSearchAndPagination() {
     assertThat(db.one(String.class, "PRAGMA journal_mode")).isEqualToIgnoringCase("wal");
     assertThat(db.one(Integer.class, "PRAGMA foreign_keys")).isEqualTo(1);
@@ -824,6 +985,8 @@ class TrackerIntegrationTest {
             1);
     assertThat(init.status()).isEqualTo(200);
     assertThat(init.session()).isNotBlank();
+    assertThat(init.body().path("result").path("serverInfo").path("version").asText())
+        .isEqualTo(build.getVersion());
     return init.session();
   }
 
@@ -1197,12 +1360,26 @@ class TrackerIntegrationTest {
                 .build(),
             HttpResponse.BodyHandlers.ofString());
     assertThat(login.statusCode()).isEqualTo(200);
+    HttpCookie browserSession = cookies.getCookieStore().getCookies().stream()
+        .filter(cookie -> cookie.getName().equals("JSESSIONID"))
+        .findFirst().orElseThrow();
+    assertThat(browserSession.getMaxAge()).isEqualTo(Duration.ofDays(400).toSeconds());
+    assertThat(browserSession.isHttpOnly()).isTrue();
     var response =
         client.send(
             HttpRequest.newBuilder(URI.create(base + "/api/projects")).GET().build(),
             HttpResponse.BodyHandlers.ofString());
     assertThat(response.statusCode()).isEqualTo(200);
     assertThat(json.readTree(response.body()).isArray()).isTrue();
+    assertThat(response.headers().allValues("Set-Cookie"))
+        .anySatisfy(cookie -> assertThat(cookie)
+            .startsWith("JSESSIONID=")
+            .contains("Max-Age=" + Duration.ofDays(400).toSeconds(), "HttpOnly", "SameSite=Strict"));
+    var me = client.send(
+        HttpRequest.newBuilder(URI.create(base + "/api/me")).GET().build(),
+        HttpResponse.BodyHandlers.ofString());
+    assertThat(me.statusCode()).isEqualTo(200);
+    assertThat(me.headers().allValues("Set-Cookie")).isEmpty();
     assertThat(
             client
                 .send(
@@ -1254,5 +1431,17 @@ class TrackerIntegrationTest {
                 .path("title")
                 .asText())
         .isEqualTo("REST proposal");
+
+    var logout = client.send(HttpRequest.newBuilder(URI.create(base + "/api/logout"))
+        .header(c.path("header").asText(), c.path("token").asText())
+        .POST(HttpRequest.BodyPublishers.noBody()).build(), HttpResponse.BodyHandlers.ofString());
+    assertThat(logout.statusCode()).isEqualTo(200);
+    assertThat(logout.headers().allValues("Set-Cookie").stream().flatMap(value -> HttpCookie.parse(value).stream())
+        .anyMatch(cookie -> cookie.getName().equals("JSESSIONID") && cookie.getMaxAge() == 0)).isTrue();
+    var expiredSession = HttpClient.newHttpClient().send(
+        HttpRequest.newBuilder(URI.create(base + "/api/projects"))
+            .header("Cookie", browserSession.getName() + "=" + browserSession.getValue()).GET().build(),
+        HttpResponse.BodyHandlers.ofString());
+    assertThat(expiredSession.statusCode()).isEqualTo(401);
   }
 }

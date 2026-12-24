@@ -286,6 +286,8 @@ time {
 }
 .sidebar-top {
   gap: var(--sidebar-outer);
+  min-height: 0;
+  overflow-y: auto;
 }
 .sidebar-group {
   gap: var(--sidebar-inner);
@@ -446,6 +448,7 @@ time {
   margin-top: auto;
   display: flex;
   flex-direction: column;
+  flex-shrink: 0;
   padding-top: 25px;
 }
 .sidebar-bottom kbd {
@@ -463,9 +466,13 @@ time {
   display: flex;
   flex-direction: column;
   gap: 3px;
+  min-width: 0;
 }
 .profile strong {
   font-size: 1rem;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 .profile small {
   font-size: 1rem;
@@ -473,6 +480,7 @@ time {
 }
 .profile > .icon-button {
   margin-left: auto;
+  flex-shrink: 0;
 }
 .main {
   flex: 1;
@@ -507,6 +515,10 @@ time {
 }
 .topbar kbd {
   margin-left: 8px;
+}
+button:has(> kbd) {
+  display: inline-flex;
+  align-items: center;
 }
 .view-heading {
   display: flex;
@@ -1265,14 +1277,44 @@ time {
 }
 .revision-toolbar {
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
   justify-content: space-between;
   gap: 12px;
   margin-bottom: 15px;
 }
+.revision-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
 .revision-toolbar button {
   font-size: 1rem;
   padding: 5px 8px;
+}
+.revision-list {
+  list-style: none;
+  padding: 0;
+  margin: 0 0 12px;
+  max-height: 250px;
+  overflow-y: auto;
+}
+.revision-list button {
+  display: grid;
+  gap: 3px;
+  width: 100%;
+  margin-bottom: 4px;
+  text-align: left;
+  overflow-wrap: anywhere;
+}
+.revision-list button[aria-pressed='true'] {
+  background: var(--selected);
+}
+.revision-list small {
+  color: var(--muted);
+}
+.revision-more {
+  margin-bottom: 12px;
 }
 .previous-revision {
   padding: 16px;
@@ -1284,7 +1326,7 @@ time {
 .previous-revision h2 {
   font-size: 1rem;
   color: var(--muted);
-  margin-bottom: 10px;
+  margin: 0;
 }
 .previous-revision > strong {
   font-size: 1rem;
@@ -1647,6 +1689,15 @@ time {
   flex-direction: column;
   gap: 12px;
 }
+.issue-form-properties > label {
+  display: contents;
+}
+.issue-form-properties > label > span {
+  color: var(--muted);
+}
+.issue-form-properties input {
+  min-width: 0;
+}
 .title-input {
   font-size: 1rem;
   font-weight: 500;
@@ -1886,7 +1937,15 @@ time {
 .compact-issues .issue-row { min-height: 34px; }
 .compact-issues .issue-row.done { background: rgba(64, 150, 103, 0.16); }
 .compact-issues .issue-row.done .issue-title, .compact-issues .issue-row.done .status-cell { color: #80bca5; }
-.compact-issues .row-open { display: contents; }
+.compact-issues .row-open {
+  display: grid;
+  grid-column: 2 / 10;
+  grid-row: 1;
+  grid-template-columns: subgrid;
+  padding: 0;
+  width: auto;
+  align-self: stretch;
+}
 .compact-issues .row-open > span {
   width: auto;
   min-width: 0;
@@ -1933,7 +1992,7 @@ time {
 .compact-issues .row-actions,
 .compact-issues .table-head > span:last-child { grid-column: 10; }
 
-.compact-issues .row-open > .row-date { grid-column: 9; }
+.compact-issues .row-open > .row-date { grid-column: 8; }
 .compact-issues .row-assignee {
   grid-column: 8;
   min-width: 0;

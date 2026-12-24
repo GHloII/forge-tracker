@@ -1,5 +1,5 @@
 import { defineParams } from '@sveltejs/kit/params';
 
 export const params = defineParams({
-  integer: (param) => /^\d+$/.test(param) ? param : undefined,
+  project: (param) => /^(?:[A-Za-z][A-Za-z0-9]{1,9}|\d+)$/.test(param) ? param : undefined,
 });

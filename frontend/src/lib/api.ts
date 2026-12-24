@@ -29,6 +29,7 @@ export interface Task {
   description: string;
   type: string;
   priority: string;
+  effort: string | null;
   status: string;
   approval: string;
   creatorId: number;
@@ -53,6 +54,7 @@ export interface Entry {
 }
 export const statuses = ['BACKLOG', 'READY', 'IN_PROGRESS', 'IN_REVIEW', 'DONE', 'CANCELLED'];
 export const priorities = ['URGENT', 'HIGH', 'MEDIUM', 'LOW', 'NONE'];
+export const effortLevels = ['SMALL', 'MEDIUM', 'LARGE'];
 export const types = ['FEATURE', 'BUG', 'IMPROVEMENT', 'RESEARCH'];
 export const label = (s: string) =>
   s
@@ -60,6 +62,12 @@ export const label = (s: string) =>
     .replaceAll('_', ' ')
     .replace(/^./, (c) => c.toUpperCase());
 let csrf = { token: '', header: 'X-CSRF-TOKEN' };
+export class ApiError extends Error {
+  constructor(message: string, readonly status: number) {
+    super(message);
+  }
+}
+
 export async function refreshCsrf() {
   csrf = await (await fetch('/api/csrf')).json();
 }
@@ -87,7 +95,7 @@ export async function api<T = any>(path: string, method = 'GET', body?: unknown,
       await refreshCsrf();
       return api<T>(path, method, body, false);
     }
-    throw new Error(error.message ?? 'Request failed');
+    throw new ApiError(error.message ?? 'Request failed', res.status);
   }
   return res.json();
 }

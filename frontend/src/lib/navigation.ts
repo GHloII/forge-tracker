@@ -3,7 +3,8 @@ import { resolve } from '$app/paths';
 // Typed link destinations; SvelteKit owns route matching and navigation.
 const paths = {
   Inbox: '/inbox',
-  'My Issues': '/my-issues',
+  'Assigned to me': '/assigned-to-me',
+  'Created by me': '/created-by-me',
   Approvals: '/approvals',
   'All Issues': '/issues',
   Board: '/board',
@@ -16,19 +17,20 @@ const sections = {
   'Audit log': '/settings/audit-log',
 } as const;
 
-export function pageUrl(view: string, project = '', section = 'Account'): string {
+export function pageUrl(view: string, projectRef = '', section = 'Account'): string {
   if (view === 'Project settings')
-    return resolve('/projects/[projectId=integer]/settings', { projectId: project });
+    return resolve('/projects/[projectRef=project]/settings', { projectRef });
   const path = view === 'Settings'
     ? sections[section as keyof typeof sections] ?? '/settings/account'
     : paths[view as keyof typeof paths] ?? '/issues';
-  if (project) {
-    const params = { projectId: project };
+  if (projectRef) {
+    const params = { projectRef };
     switch (view) {
-      case 'All Issues': return resolve('/projects/[projectId=integer]/issues', params);
-      case 'My Issues': return resolve('/projects/[projectId=integer]/my-issues', params);
-      case 'Approvals': return resolve('/projects/[projectId=integer]/approvals', params);
-      case 'Board': return resolve('/projects/[projectId=integer]/board', params);
+      case 'All Issues': return resolve('/projects/[projectRef=project]/issues', params);
+      case 'Assigned to me': return resolve('/projects/[projectRef=project]/assigned-to-me', params);
+      case 'Created by me': return resolve('/projects/[projectRef=project]/created-by-me', params);
+      case 'Approvals': return resolve('/projects/[projectRef=project]/approvals', params);
+      case 'Board': return resolve('/projects/[projectRef=project]/board', params);
     }
   }
   return resolve(path);

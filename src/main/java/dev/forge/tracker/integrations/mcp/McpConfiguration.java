@@ -12,6 +12,7 @@ import io.modelcontextprotocol.spec.*;
 import java.time.Duration;
 import java.util.*;
 import java.util.function.BiFunction;
+import org.springframework.boot.info.BuildProperties;
 import org.springframework.context.annotation.*;
 import org.springframework.web.servlet.function.*;
 
@@ -51,6 +52,7 @@ public class McpConfiguration {
       WebMvcStreamableServerTransportProvider transport,
       TaskService tasks,
       ProjectService projects,
+      BuildProperties build,
       ObjectMapper mapper) {
     List<McpServerFeatures.SyncToolSpecification> tools = new ArrayList<>();
     Map<String, Object> list =
@@ -144,11 +146,14 @@ public class McpConfiguration {
             "title",
             string("1-240 characters"),
             "description",
-            string("Markdown requirements, max 100000 characters"),
+            Map.of("type", "string", "description", "Markdown requirements, max 1,000,000 characters",
+                "maxLength", TaskInput.MAX_DESCRIPTION_LENGTH),
             "type",
             enumeration("FEATURE", "BUG", "IMPROVEMENT", "RESEARCH"),
             "priority",
             enumeration("URGENT", "HIGH", "MEDIUM", "LOW", "NONE"),
+            "effort",
+            enumeration("SMALL", "MEDIUM", "LARGE", "NONE"),
             "category",
             string("Category, max 120 characters"),
             "labels",
@@ -176,7 +181,8 @@ public class McpConfiguration {
             "update_task",
             "Replace editable task fields. Supply title and current version. Title, description,"
                 + " type or category changes increment revision, invalidate approval and return"
-                + " task to BACKLOG/PENDING. Preserve unchanged fields from get_task.",
+                + " task to BACKLOG/PENDING. Preserve unchanged fields from get_task. Omit effort"
+                + " to preserve the current estimate, or use NONE to clear it.",
             updateFields,
             List.of("identifier", "version", "title"),
             (actor, a) ->
@@ -231,7 +237,7 @@ public class McpConfiguration {
                   ? "Submit implementation for human review (IN_REVIEW). Does not mark Done. Human"
                       + " reviewer must accept the work."
                   : "Move task through validated workflow. start_task requires READY, approval and"
-                      + " assignment. DONE is restricted to human reviewers.",
+                      + " assignment. DONE requires a human project manager or workspace owner.",
               properties,
               name.equals("update_task_status")
                   ? List.of("identifier", "version", "status")
@@ -265,7 +271,7 @@ public class McpConfiguration {
             },
             mapper));
     return McpServer.sync(transport)
-        .serverInfo("forge-tracker", "1.0.0")
+        .serverInfo("forge-tracker", build.getVersion())
         .capabilities(McpSchema.ServerCapabilities.builder().tools(false).build())
         .tools(tools)
         .build();
@@ -406,6 +412,7 @@ public class McpConfiguration {
         text(a, "type", "FEATURE"),
         text(a, "priority", "MEDIUM"),
         text(a, "category", ""),
-        (List<String>) a.getOrDefault("labels", List.of()));
+        (List<String>) a.getOrDefault("labels", List.of()),
+        text(a, "effort", null));
   }
 }
