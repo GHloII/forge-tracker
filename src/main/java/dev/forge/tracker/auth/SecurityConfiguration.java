@@ -11,6 +11,7 @@ import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.attribute.PosixFilePermissions;
 import java.security.MessageDigest;
+import java.time.Duration;
 import java.util.Base64;
 import java.util.LinkedHashSet;
 import java.util.List;
@@ -21,6 +22,7 @@ import org.springframework.boot.web.server.WebServerFactoryCustomizer;
 import org.springframework.context.annotation.*;
 import org.springframework.core.annotation.Order;
 import org.springframework.core.io.support.PathMatchingResourcePatternResolver;
+import org.springframework.security.authentication.AnonymousAuthenticationToken;
 import org.springframework.security.authentication.UsernamePasswordAuthenticationToken;
 import org.springframework.security.config.Customizer;
 import org.springframework.security.config.annotation.web.builders.HttpSecurity;
@@ -30,11 +32,14 @@ import org.springframework.security.core.userdetails.*;
 import org.springframework.security.crypto.bcrypt.BCryptPasswordEncoder;
 import org.springframework.security.crypto.password.PasswordEncoder;
 import org.springframework.security.web.SecurityFilterChain;
+import org.springframework.security.web.access.intercept.AuthorizationFilter;
 import org.springframework.security.web.authentication.UsernamePasswordAuthenticationFilter;
 import org.springframework.web.filter.OncePerRequestFilter;
 
 @Configuration
 public class SecurityConfiguration {
+  private static final String COOKIE_RENEWED_AT = SecurityConfiguration.class.getName() + ".cookieRenewedAt";
+
   @Bean
   WebServerFactoryCustomizer<AbstractServletWebServerFactory> browserSessionStore(
       @Value("${tracker.data-dir}") String dataDirectory) {
@@ -140,6 +145,7 @@ public class SecurityConfiguration {
         .authorizeHttpRequests(auth -> auth.requestMatchers(McpOAuthController.AUTHORIZE)
             .hasAnyRole("OWNER", "DEVELOPER").anyRequest().permitAll())
         .formLogin(Customizer.withDefaults())
+        .addFilterAfter(renewBrowserSessionCookie(), AuthorizationFilter.class)
         .headers(headers -> headers.contentSecurityPolicy(csp -> csp.policyDirectives(
             "default-src 'none'; style-src 'self' 'unsafe-inline'; form-action 'self';"
                 + " frame-ancestors 'none'; base-uri 'none'")))
@@ -169,10 +175,14 @@ public class SecurityConfiguration {
         .formLogin(
             f ->
                 f.loginProcessingUrl("/api/login")
-                    .successHandler((q, r, a) -> json(r, 200, "OK", "Signed in."))
+                    .successHandler((q, r, a) -> {
+                      extendBrowserSession(q);
+                      json(r, 200, "OK", "Signed in.");
+                    })
                     .failureHandler(
                         (q, r, e) ->
                             json(r, 401, "INVALID_CREDENTIALS", "Invalid username or password.")))
+        .addFilterAfter(renewBrowserSessionCookie(), AuthorizationFilter.class)
         .logout(
             l ->
                 l.logoutUrl("/api/logout")
@@ -199,6 +209,48 @@ public class SecurityConfiguration {
                     c ->
                         c.policyDirectives(contentSecurityPolicy)))
         .build();
+  }
+
+  private static HttpSession extendBrowserSession(HttpServletRequest request) {
+    HttpSession session = request.getSession(false);
+    int lifetime = request.getServletContext().getSessionCookieConfig().getMaxAge();
+    if (session != null && lifetime > 0 && session.getMaxInactiveInterval() != lifetime)
+      session.setMaxInactiveInterval(lifetime);
+    return session;
+  }
+
+  private static OncePerRequestFilter renewBrowserSessionCookie() {
+    return new OncePerRequestFilter() {
+      @Override
+      protected void doFilterInternal(
+          HttpServletRequest request, HttpServletResponse response, FilterChain chain)
+          throws ServletException, IOException {
+        var authentication = SecurityContextHolder.getContext().getAuthentication();
+        if (authentication != null && authentication.isAuthenticated()
+            && !(authentication instanceof AnonymousAuthenticationToken)) {
+          HttpSession session = extendBrowserSession(request);
+          var config = request.getServletContext().getSessionCookieConfig();
+          int lifetime = config.getMaxAge();
+          if (session != null && lifetime > 0) {
+            long now = System.currentTimeMillis();
+            long interval = Math.min(Duration.ofDays(1).toMillis(), lifetime * 500L);
+            if (!(session.getAttribute(COOKIE_RENEWED_AT) instanceof Long renewed)
+                || now - renewed >= interval) {
+              Cookie cookie = new Cookie(config.getName() == null ? "JSESSIONID" : config.getName(), session.getId());
+              String path = request.getContextPath();
+              cookie.setPath(config.getPath() != null ? config.getPath() : path.isEmpty() ? "/" : path);
+              if (config.getDomain() != null) cookie.setDomain(config.getDomain());
+              cookie.setHttpOnly(config.isHttpOnly());
+              cookie.setSecure(config.isSecure() || request.isSecure());
+              cookie.setMaxAge(lifetime);
+              response.addCookie(cookie);
+              session.setAttribute(COOKIE_RENEWED_AT, now);
+            }
+          }
+        }
+        chain.doFilter(request, response);
+      }
+    };
   }
 
   private static String browserContentSecurityPolicy() throws Exception {

@@ -1348,7 +1348,7 @@ class TrackerIntegrationTest {
     HttpCookie browserSession = cookies.getCookieStore().getCookies().stream()
         .filter(cookie -> cookie.getName().equals("JSESSIONID"))
         .findFirst().orElseThrow();
-    assertThat(browserSession.getMaxAge()).isEqualTo(Duration.ofDays(30).toSeconds());
+    assertThat(browserSession.getMaxAge()).isEqualTo(Duration.ofDays(400).toSeconds());
     assertThat(browserSession.isHttpOnly()).isTrue();
     var response =
         client.send(
@@ -1356,6 +1356,15 @@ class TrackerIntegrationTest {
             HttpResponse.BodyHandlers.ofString());
     assertThat(response.statusCode()).isEqualTo(200);
     assertThat(json.readTree(response.body()).isArray()).isTrue();
+    assertThat(response.headers().allValues("Set-Cookie"))
+        .anySatisfy(cookie -> assertThat(cookie)
+            .startsWith("JSESSIONID=")
+            .contains("Max-Age=" + Duration.ofDays(400).toSeconds(), "HttpOnly", "SameSite=Strict"));
+    var me = client.send(
+        HttpRequest.newBuilder(URI.create(base + "/api/me")).GET().build(),
+        HttpResponse.BodyHandlers.ofString());
+    assertThat(me.statusCode()).isEqualTo(200);
+    assertThat(me.headers().allValues("Set-Cookie")).isEmpty();
     assertThat(
             client
                 .send(
