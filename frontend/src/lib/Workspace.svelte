@@ -94,7 +94,10 @@
   let rowReview = $state<{ identifier: string; decision: string } | null>(null);
   let rowFeedback = $state('');
   type RevisionSummary = { revision: number; title: string; author: string; created_at: string };
-  type RevisionPreview = { revision: number; title: string; type: string; category: string; description: string };
+  type RevisionPreview = {
+    revision: number; title: string; type: string; category: string; description: string;
+    previous_revision: number | null; next_revision: number | null;
+  };
   let revisionHistory = $state<{ items: RevisionSummary[]; nextPage: number | null } | null>(null);
   let revisionPreview = $state<RevisionPreview | null>(null);
   let detail = $state<Entry | null>(null),
@@ -110,9 +113,7 @@
       labels: '',
     }),
     preview = $state(false);
-  let revisionNavigation = $derived<{
-    undoRevision: number | null; redoRevision: number | null; previousRevision: number | null;
-  } | undefined>(detail?.revisionNavigation);
+  let previousRevision = $derived<number | null>(detail?.revisionNavigation?.previousRevision ?? null);
   let comments = $state<Entry[]>([]),
     activity = $state<Entry[]>([]),
     commentPage = $state(0),
@@ -122,7 +123,9 @@
     tab = $state('Comments'),
     comment = $state(''),
     feedback = $state('');
-  let editBase: { version: number; values: typeof draft } | null = null;
+  let editBase: { version: number; values: typeof draft; initial: typeof draft } | null = null;
+  let editSourceRevision = $state<number | null>(null);
+  const requirementFields = ['title', 'description', 'type', 'category'] as const;
   let linkKind = $state('PR'),
     linkUrl = $state('');
   let createOpen = $state(false),
@@ -566,10 +569,14 @@
       labels: labels(issue.labels).join(', '),
     };
   }
-  function editTask() {
+  function editTask(revision: RevisionPreview | null = null) {
     if (!task) return;
-    draft = editableValues(task);
-    editBase = { version: task.version, values: { ...draft } };
+    const values = editableValues(task);
+    draft = revision
+      ? { ...values, title: revision.title, description: revision.description, type: revision.type, category: revision.category }
+      : { ...values };
+    editBase = { version: task.version, values, initial: { ...draft } };
+    editSourceRevision = revision?.revision ?? null;
     editing = true;
     preview = false;
   }
@@ -581,6 +588,12 @@
       const endpoint = `/tasks/${identifier}`;
       const sequence = detailSequence;
       const base = editBase;
+      const fromHistory = editSourceRevision !== null;
+      if (fromHistory && requirementFields.every(field =>
+        (field === 'title' ? draft.title.trim() : draft[field]) === base.initial[field])) {
+        editing = false;
+        return;
+      }
       const values = { ...draft, description: await descriptionImages.upload(draft.description, identifier) };
       if (sequence !== detailSequence) return;
       draft = values;
@@ -599,13 +612,14 @@
         if (latest.task.version === base.version) throw failure;
         const current = editableValues(latest.task);
         const conflicts: string[] = [];
-        const fields: (keyof typeof draft)[] = ['title', 'description', 'type', 'priority', 'effort', 'category', 'labels'];
+        const fields = [...requirementFields, 'priority', 'effort', 'labels'] as const;
         for (const field of fields) {
-          if (values[field] === base.values[field]) values[field] = current[field];
+          const historicalRequirement = fromHistory && requirementFields.some(requirement => requirement === field);
+          if (!historicalRequirement && values[field] === base.values[field]) values[field] = current[field];
           else if (current[field] !== base.values[field] && current[field] !== values[field]) conflicts.push(field);
         }
         draft = { ...values };
-        editBase = { version: latest.task.version, values: current };
+        editBase = { ...base, version: latest.task.version, values: current };
         if (conflicts.length)
           throw new Error(`Another edit changed ${conflicts.join(', ')}. Review your draft and save again to apply your values.`);
         try {
@@ -654,10 +668,7 @@
       if (sequence === detailSequence) revisionPreview = result;
     });
   }
-  function moveRevision(direction: 'UNDO' | 'REDO') {
-    return taskAction('revisions', { direction }, closeRevisionHistory);
-  }
-  async function taskAction(action: string, body: Entry, afterUpdate?: () => void) {
+  async function taskAction(action: string, body: Entry) {
     await run(async () => {
       const identifier = task!.identifier;
       const sequence = detailSequence;
@@ -667,7 +678,6 @@
           ...body,
         });
         if (sequence !== detailSequence) return;
-        afterUpdate?.();
         await refreshTask();
       } catch (failure) {
         if (sequence !== detailSequence) return;
@@ -1764,13 +1774,15 @@
               disabled={busy}
               onclick={() => taskAction('archive', { archived: !task!.archived })}
               >{task.archived ? 'Restore' : 'Archive'}</button
-            >{/if}{#if canEdit && !task.archived && !editing}<button disabled={busy} onclick={editTask}>Edit</button>{/if}
+            >{/if}{#if canEdit && !task.archived && !editing && !revisionPreview}
+              <button disabled={busy} onclick={() => editTask()}>Edit</button>
+            {/if}
         </div>
         {#if task.archived}<div class="notice">
             This issue is archived. Its identifier is preserved.
           </div>{/if}
         {#if editing}
-          {@render issueForm(draft, false)}
+          {@render issueForm(draft, false, editSourceRevision)}
         {:else}<h1 class="detail-title">{task.title}</h1>
           <div class="properties">
             <span>Status</span><select
@@ -1808,20 +1820,12 @@
             <span>Created by</span><span>{name(task.creatorId)} · {date(task.createdAt)}</span>
           </div>
           <div class="description">
-            {#if revisionNavigation?.previousRevision}
+            {#if previousRevision}
               <div class="revision-toolbar">
                 <span class="fine">Requirements · revision {task.revision}</span>
                 <div class="revision-actions">
-                  {#if canEdit && !task.archived}
-                    <button disabled={busy || !revisionNavigation.undoRevision}
-                      title="Restore earlier requirements as a new revision for approval"
-                      onclick={() => moveRevision('UNDO')}>Undo</button>
-                    <button disabled={busy || !revisionNavigation.redoRevision}
-                      title="Reapply requirements as a new revision for approval"
-                      onclick={() => moveRevision('REDO')}>Redo</button>
-                  {/if}
                   <button disabled={busy} aria-expanded={revisionHistory !== null} onclick={() => {
-                    if (revisionHistory) closeRevisionHistory();
+                    if (revisionHistory) revisionHistory = null;
                     else void loadRevisions(0);
                   }}>{revisionHistory ? 'Hide revision history' : 'Browse revisions'}</button>
                 </div>
@@ -1848,12 +1852,18 @@
               {#if revisionPreview}<div class="previous-revision">
                   <div class="revision-toolbar">
                     <h2>Revision {revisionPreview.revision}</h2>
-                    {#if canEdit && !task.archived}
-                      <button disabled={busy} title="Restore as a new revision for approval"
-                        onclick={() => taskAction(`revisions/${revisionPreview!.revision}/restore`, {}, closeRevisionHistory)}>
-                        Restore revision
-                      </button>
-                    {/if}
+                    <div class="revision-actions">
+                      {#if revisionPreview.previous_revision}
+                        <button disabled={busy} onclick={() => showRevision(revisionPreview!.previous_revision!)}>Older</button>
+                      {/if}
+                      {#if revisionPreview.next_revision}
+                        <button disabled={busy} onclick={() => showRevision(revisionPreview!.next_revision!)}>Newer</button>
+                      {/if}
+                      <button disabled={busy} onclick={() => showRevision(task!.revision)}>Show current</button>
+                      {#if canEdit && !task.archived}
+                        <button disabled={busy} onclick={() => editTask(revisionPreview)}>Edit this revision</button>
+                      {/if}
+                    </div>
                   </div>
                   <strong>{revisionPreview.title}</strong>
                   <p class="fine">
@@ -2055,8 +2065,9 @@
   {/if}
 {/if}
 
-{#snippet issueForm(values: typeof draft, creating: boolean)}
+{#snippet issueForm(values: typeof draft, creating: boolean, sourceRevision: number | null = null)}
   <form class="edit-form" onsubmit={creating ? create : saveTask}>
+    {#if sourceRevision}<h2>Editing revision {sourceRevision}</h2>{/if}
     {#if creating}
       <label>
         Project
@@ -2074,15 +2085,19 @@
       <label><span>Type</span><select bind:value={values.type} disabled={busy}>
         {#each types as type}<option value={type}>{label(type)}</option>{/each}
       </select></label>
-      <label><span>Priority</span><select bind:value={values.priority} disabled={busy}>
-        {#each priorities as priority}<option value={priority}>{label(priority)}</option>{/each}
-      </select></label>
-      <label><span>Estimated effort</span><select bind:value={values.effort} disabled={busy}>
-        <option value="NONE">Not estimated</option>
-        {#each effortLevels as level}<option value={level}>{label(level)}</option>{/each}
-      </select></label>
+      {#if !sourceRevision}
+        <label><span>Priority</span><select bind:value={values.priority} disabled={busy}>
+          {#each priorities as priority}<option value={priority}>{label(priority)}</option>{/each}
+        </select></label>
+        <label><span>Estimated effort</span><select bind:value={values.effort} disabled={busy}>
+          <option value="NONE">Not estimated</option>
+          {#each effortLevels as level}<option value={level}>{label(level)}</option>{/each}
+        </select></label>
+      {/if}
       <label><span>Category</span><input bind:value={values.category} maxlength="120" readonly={busy} /></label>
-      <label><span>Labels</span><input bind:value={values.labels} placeholder="Comma separated" readonly={busy} /></label>
+      {#if !sourceRevision}
+        <label><span>Labels</span><input bind:value={values.labels} placeholder="Comma separated" readonly={busy} /></label>
+      {/if}
     </div>
     <div class="description-label">
       Description

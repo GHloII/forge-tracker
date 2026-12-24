@@ -491,19 +491,29 @@ test('system appearance follows browser changes until explicitly overridden', as
   await expect(root).toHaveAttribute('data-theme', 'dark');
 });
 
-test('any saved revision can be selected and restored from the history list', async ({ page }) => {
-  let restored = false;
-  await page.route('**/api/tasks/TEST-1', route => route.fulfill({ json: {
-    task: {
-      id: 1, projectId: 42, identifier: 'TEST-1', title: restored ? 'Old requirements' : 'Latest requirements',
-      description: restored ? 'An older description' : 'The live description', type: 'FEATURE', priority: 'MEDIUM',
-      status: 'BACKLOG', approval: 'PENDING', creatorId: 7, assigneeId: null, category: '', labels: '[]',
-      subscribed: false, archived: false, version: restored ? 25 : 24, revision: restored ? 25 : 24,
-      createdAt: '2026-01-01T00:00:00Z', updatedAt: '2026-01-01T00:00:00Z',
-    },
-    revisionNavigation: { undoRevision: 23, redoRevision: null, previousRevision: 23 },
-    subscribed: false, attachments: [], links: [], approvals: [],
-  } }));
+test('browsing history preserves revisions and saving an edit creates a new one', async ({ page }) => {
+  let saves = 0;
+  await page.route('**/api/tasks/TEST-1', route => {
+    if (route.request().method() === 'PUT') {
+      expect(route.request().postDataJSON()).toMatchObject({
+        version: 24,
+        task: { title: 'Old requirements', description: 'Updated historical requirements', priority: 'MEDIUM' },
+      });
+      saves++;
+      return route.fulfill({ json: {} });
+    }
+    return route.fulfill({ json: {
+      task: {
+        id: 1, projectId: 42, identifier: 'TEST-1', title: saves ? 'Old requirements' : 'Latest requirements',
+        description: saves ? 'Updated historical requirements' : 'The live description', type: 'FEATURE', priority: 'MEDIUM',
+        status: 'BACKLOG', approval: 'PENDING', creatorId: 7, assigneeId: null, category: '', labels: '[]',
+        subscribed: false, archived: false, version: 24 + saves, revision: 24 + saves,
+        createdAt: '2026-01-01T00:00:00Z', updatedAt: '2026-01-01T00:00:00Z',
+      },
+      revisionNavigation: { previousRevision: 23 + saves },
+      subscribed: false, attachments: [], links: [], approvals: [],
+    } });
+  });
   await page.route('**/api/tasks/TEST-1/revisions?page=*', route => {
     const pageNumber = new URL(route.request().url()).searchParams.get('page');
     const revisions = pageNumber === '0' ? Array.from({ length: 20 }, (_, index) => 24 - index) : [4, 3, 2, 1];
@@ -513,14 +523,11 @@ test('any saved revision can be selected and restored from the history list', as
     })) });
   });
   await page.route('**/api/tasks/TEST-1/revisions/1', route => route.fulfill({
-    json: { revision: 1, title: 'Old requirements', type: 'FEATURE', category: '', description: 'An older description' },
+    json: {
+      revision: 1, title: 'Old requirements', type: 'FEATURE', category: '', description: 'An older description',
+      previous_revision: null, next_revision: 2,
+    },
   }));
-  await page.route('**/api/tasks/TEST-1/revisions/1/restore', route => {
-    expect(route.request().method()).toBe('POST');
-    expect(route.request().postDataJSON()).toEqual({ version: 24 });
-    restored = true;
-    return route.fulfill({ json: {} });
-  });
   await page.goto('/issues#task=TEST-1');
   await page.getByRole('button', { name: 'Browse revisions' }).click();
   const history = page.getByRole('list', { name: 'Saved revisions' });
@@ -531,8 +538,19 @@ test('any saved revision can be selected and restored from the history list', as
   await expect(oldest).toHaveAttribute('aria-pressed', 'true');
   await expect(page.getByText('An older description')).toBeVisible();
   await expect(page.getByRole('heading', { name: 'Latest requirements', exact: true })).toBeVisible();
-  await page.getByRole('button', { name: 'Restore revision', exact: true }).click();
+  await page.getByRole('button', { name: 'Edit this revision' }).click();
+  await page.getByRole('button', { name: 'Save changes', exact: true }).click();
+  await expect(oldest).toHaveAttribute('aria-pressed', 'true');
+  expect(saves).toBe(0);
+  const current = history.getByRole('button', { name: /^Revision 24 · Current/ });
+  await current.click();
+  await expect(current).toHaveAttribute('aria-pressed', 'true');
+  await oldest.click();
+  await page.getByRole('button', { name: 'Edit this revision' }).click();
+  await page.getByRole('textbox', { name: 'Description', exact: true }).fill('Updated historical requirements');
+  await page.getByRole('button', { name: 'Save changes', exact: true }).click();
   await expect(page.getByRole('heading', { name: 'Old requirements', exact: true })).toBeVisible();
+  expect(saves).toBe(1);
 });
 
 test('arrow keys navigate the list without switching an open issue', async ({ page }) => {
