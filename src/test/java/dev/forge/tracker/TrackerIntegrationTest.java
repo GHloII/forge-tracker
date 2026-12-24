@@ -361,7 +361,7 @@ class TrackerIntegrationTest {
   }
 
   @Test
-  void approvalAndWorkflowInvariants() {
+  void approvalAndWorkflowInvariants() throws Exception {
     Task pending = tasks.create(agent, project, input("Agent proposal"));
     assertThat(pending.approval()).isEqualTo("PENDING");
     assertThat(pending.status()).isEqualTo("BACKLOG");
@@ -376,6 +376,10 @@ class TrackerIntegrationTest {
             () -> tasks.approve(developer, pending.identifier(), pending.version(), "REJECTED", ""))
         .isInstanceOf(Problem.class);
     roles.assign(owner, project, developer.id(), defaultRole("MANAGE"));
+    Task offProject = tasks.create(owner, isolated, input("Another project's issue"));
+    Task approvedOffProject = tasks.approve(owner, offProject.identifier(), offProject.version(), "APPROVED", "");
+    assertThatThrownBy(() -> tasks.transition(developer, approvedOffProject.identifier(), approvedOffProject.version(), "DONE"))
+        .isInstanceOf(Problem.class);
     projects.bindAgent(owner, agent.id(), developer.id());
     projects.member(owner, project, agent.id(), "MANAGE");
     db.execute("UPDATE tokens SET permission='MANAGE' WHERE id=?", agent.tokenId());
@@ -396,13 +400,20 @@ class TrackerIntegrationTest {
     Task review = task;
     assertThatThrownBy(() -> tasks.transition(agent, review.identifier(), review.version(), "DONE"))
         .isInstanceOf(Problem.class);
-    assertThatThrownBy(() -> tasks.transition(developer, review.identifier(), review.version(), "DONE"))
+    assertThatThrownBy(() -> tasks.transition(other, review.identifier(), review.version(), "DONE"))
         .isInstanceOf(Problem.class);
     task = tasks.transition(owner, task.identifier(), task.version(), "IN_PROGRESS");
     assertThat(task.status()).isEqualTo("IN_PROGRESS");
     task = tasks.transition(agent, task.identifier(), task.version(), "IN_REVIEW");
-    task = tasks.transition(owner, task.identifier(), task.version(), "DONE");
-    assertThat(task.status()).isEqualTo("DONE");
+    mvc.perform(org.springframework.test.web.servlet.request.MockMvcRequestBuilders
+        .post("/api/tasks/" + task.identifier() + "/status")
+        .contentType("application/json")
+        .content(json.writeValueAsString(Map.of("version", task.version(), "status", "DONE")))
+        .with(org.springframework.security.test.web.servlet.request.SecurityMockMvcRequestPostProcessors.user(developer.username()))
+        .with(org.springframework.security.test.web.servlet.request.SecurityMockMvcRequestPostProcessors.csrf()))
+        .andExpect(org.springframework.test.web.servlet.result.MockMvcResultMatchers.status().isOk())
+        .andExpect(org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath("$.status").value("DONE"));
+    task = tasks.get(owner, task.identifier());
     assertThat(tasks.transition(owner, task.identifier(), task.version(), "READY").status())
         .isEqualTo("READY");
   }

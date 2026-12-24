@@ -197,6 +197,10 @@
   function managesProject(id: number) {
     return owner || projectPeople[id]?.find((p) => p.id === me?.id)?.permission === 'MANAGE';
   }
+  function canMarkDone(issue: Task) {
+    return me?.kind !== 'AGENT' && managesProject(issue.projectId)
+      && issue.approval === 'APPROVED' && !issue.archived;
+  }
   function writesProject(id: number) {
     return owner || ['WRITE', 'MANAGE'].includes(projectPeople[id]?.find((p) => p.id === me?.id)?.permission ?? '');
   }
@@ -689,6 +693,7 @@
     });
   }
   async function moveTask(item: Task, status: string) {
+    if (status === 'DONE' && !canMarkDone(item)) return;
     await run(async () => {
       await api(`/tasks/${item.identifier}/status`, 'POST', { version: item.version, status });
       await loadTasks();
@@ -1175,7 +1180,7 @@
                   </select>
                 </div>
                 <div class="row-actions">
-                  {#if owner && item.approval === 'APPROVED' && item.status !== 'DONE' && !item.archived}
+                  {#if canMarkDone(item) && item.status !== 'DONE'}
                     <button class="quick-done" disabled={busy} aria-label={`Mark ${item.identifier} done`} onclick={() => moveTask(item, 'DONE')}><Icon name="check" /> Done</button>
                   {/if}
                   {#if managesProject(item.projectId)}
@@ -1791,7 +1796,7 @@
               value={task.status}
               onchange={(e) => taskAction('status', { status: e.currentTarget.value })}
               ><option value={task.status}>{label(task.status)}</option
-              >{#each statuses.filter((s) => s !== task!.status) as s}<option value={s}>{label(s)}</option
+              >{#each statuses.filter((s) => s !== task!.status && (s !== 'DONE' || canMarkDone(task!))) as s}<option value={s}>{label(s)}</option
                 >{/each}</select
             ><span>Priority</span><strong class="priority-text" data-priority={task.priority}
               >{label(task.priority)}</strong
@@ -1910,7 +1915,7 @@
               onclick={() => taskAction('resubmit', {})}>Resubmit for approval</button
             >
           </div>{/if}
-        {#if task.status === 'IN_REVIEW' && owner && !task.archived}<section class="approval-box">
+        {#if task.status === 'IN_REVIEW' && canMarkDone(task)}<section class="approval-box">
             <h2>Implementation review</h2>
             <p>A linked pull request does not complete the task. Accept the work or return it.</p>
             <div class="approval-buttons">

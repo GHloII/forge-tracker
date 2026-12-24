@@ -265,6 +265,28 @@ test('a failed filter request clears the loading indicator and shows the error',
   await expect(page.getByRole('alert')).toContainText('Unable to load issues.');
 });
 
+test('a project manager can accept an issue in review', async ({ page }) => {
+  const manager = { id: 8, username: 'manager', display_name: 'Project Manager', kind: 'DEVELOPER', permission: 'MANAGE' };
+  const task = {
+    id: 1, projectId: 42, identifier: 'TEST-1', title: 'Ready for review', description: '',
+    type: 'FEATURE', priority: 'MEDIUM', status: 'IN_REVIEW', approval: 'APPROVED', creatorId: 7,
+    assigneeId: 7, category: '', labels: '[]', archived: false, version: 1, revision: 1,
+    createdAt: '2026-01-01T00:00:00Z', updatedAt: '2026-01-01T00:00:00Z',
+  };
+  await page.route('**/api/me', route => route.fulfill({ json: manager }));
+  await page.route('**/api/projects/42', route => route.fulfill({ json: { project, participants: [manager] } }));
+  await page.route('**/api/tasks/TEST-1', route =>
+    route.fulfill({ json: { task, attachments: [], links: [], approvals: [] } }));
+  await page.route('**/api/tasks/TEST-1/status', route => {
+    expect(route.request().postDataJSON()).toEqual({ version: 1, status: 'DONE' });
+    task.status = 'DONE';
+    return route.fulfill({ json: task });
+  });
+  await page.goto('/issues#task=TEST-1');
+  await page.getByRole('button', { name: 'Accept & mark done' }).click();
+  await expect(page.getByRole('combobox', { name: 'Issue status' })).toHaveValue('DONE');
+});
+
 test('issue columns fit their contents and priority indicators match their values', async ({ page }) => {
   const priorities = ['NONE', 'LOW', 'MEDIUM', 'HIGH', 'URGENT'];
   const approvals = ['PENDING', 'APPROVED', 'CHANGES_REQUESTED', 'REJECTED', 'PENDING'];

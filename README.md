@@ -38,7 +38,7 @@ The container runs as an unprivileged user with a 512 MiB memory limit. Its heal
 3. Open the gear beside a project in the sidebar. Under **Members**, add existing participants and assign a project role; under **Invitations**, invite new or existing users directly to that project.
 4. Create proposals. All tasks start in **Backlog / Pending**.
 5. Review them in **Approvals**, then assign or claim approved work and move it to Ready.
-6. The assignee starts work, comments and links a PR, then submits it to In Review. A human owner accepts the implementation as Done or requests more work.
+6. The assignee starts work, comments and links a PR, then submits it to In Review. A human project manager or workspace owner accepts the implementation as Done or requests more work.
 
 Follow an issue to receive updates independently of assignment. Creators and new assignees follow automatically. Notifications are stored in the database and refreshed every minute while the browser is visible. Task lists and boards share search, filters, sorting and pagination. The board shows the current 50-issue page; its column counts describe that page. Task details open without leaving the current view. Keyboard shortcuts are available with `?`.
 

@@ -10,6 +10,8 @@
 
 ### Changed
 
+- Allow human project managers to mark approved issues Done in their own projects.
+
 - Generate project keys from project names and allow a manual override. Project URLs use keys, and existing numeric URLs redirect to the new format.
 - Use a shared panel layout for viewing, creating, and editing issues.
 - Accept up to 1,000,000 characters in issue descriptions.

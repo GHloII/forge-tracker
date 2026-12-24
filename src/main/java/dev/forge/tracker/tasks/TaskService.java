@@ -268,7 +268,7 @@ public class TaskService {
     if (Set.of("READY", "IN_PROGRESS", "IN_REVIEW", "DONE").contains(status)
         && !task.approval().equals("APPROVED"))
       throw Problem.conflict("This revision needs human approval before work can begin.");
-    if (status.equals("DONE")) access.admin(actor);
+    if (status.equals("DONE")) access.require(actor, task.projectId(), APPROVE);
     else if (Set.of("IN_PROGRESS", "IN_REVIEW").contains(status)
         && !Objects.equals(task.assigneeId(), actor.id()))
       access.require(actor, task.projectId(), MANAGE);

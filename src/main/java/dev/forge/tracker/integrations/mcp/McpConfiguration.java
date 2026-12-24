@@ -237,7 +237,7 @@ public class McpConfiguration {
                   ? "Submit implementation for human review (IN_REVIEW). Does not mark Done. Human"
                       + " reviewer must accept the work."
                   : "Move task through validated workflow. start_task requires READY, approval and"
-                      + " assignment. DONE is restricted to human reviewers.",
+                      + " assignment. DONE requires a human project manager or workspace owner.",
               properties,
               name.equals("update_task_status")
                   ? List.of("identifier", "version", "status")
