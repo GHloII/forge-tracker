@@ -85,7 +85,6 @@
     query = $state(''),
     statusFilter = $state(''),
     priorityFilter = $state(''),
-    myIssuesFilter = $state<'assignee' | 'creator'>('assignee'),
     sort = $state('updated'),
     showArchived = $state(false),
     subscribed = $state(false);
@@ -163,7 +162,8 @@
     toast = $state('');
   const navigation = [
     { name: 'Inbox', icon: 'M18 9a6 6 0 0 0-12 0c0 7-3 7-3 9h18c0-2-3-2-3-9 M10 22h4' },
-    { name: 'My Issues', icon: 'M12 12a4 4 0 1 0 0-8 4 4 0 0 0 0 8 M5 21a7 7 0 0 1 14 0' },
+    { name: 'Assigned to me', icon: 'M12 12a4 4 0 1 0 0-8 4 4 0 0 0 0 8 M5 21a7 7 0 0 1 14 0' },
+    { name: 'Created by me', icon: 'M4 4h11v16H4z M8 9h3 M8 13h3 M8 17h3 M18 7h4 M20 5v4' },
     { name: 'Approvals', icon: 'M3 12l6 6L21 5' },
     { name: 'All Issues', icon: 'M9 6h11 M9 12h11 M9 18h11 M4 6h.01 M4 12h.01 M4 18h.01' },
     { name: 'Board', icon: 'M3 4h18v16H3z M9 4v16 M15 4v16' },
@@ -181,6 +181,8 @@
   let issueProjects = $derived(scopedProject && !projects.some(p => p.id === scopedProject?.id)
     ? [...projects, scopedProject] : projects);
   let owner = $derived(me?.kind === 'OWNER');
+  let isIssueList = $derived(['All Issues', 'Assigned to me', 'Created by me', 'Approvals'].includes(view));
+  let isTaskView = $derived(isIssueList || view === 'Board');
   let canManage = $derived(managesProject(task?.projectId ?? Number(project)));
   let canWrite = $derived(
     writesProject(task?.projectId ?? Number(project)),
@@ -361,7 +363,8 @@
       if (query) params.set('q', query);
       if (statusFilter) params.set('status', statusFilter);
       if (priorityFilter) params.set('priority', priorityFilter);
-      if (view === 'My Issues' && me) params.set(myIssuesFilter, String(me.id));
+      if (view === 'Assigned to me' && me) params.set('assignee', String(me.id));
+      if (view === 'Created by me' && me) params.set('creator', String(me.id));
       if (view === 'Approvals') params.set('approval', 'PENDING');
       const result = await api<Page<Task>>('/tasks?' + params);
       if (sequence !== loadSequence) return;
@@ -394,7 +397,8 @@
       loadedPage = url.pathname + url.search;
       const legacyProject = url.searchParams.get('project');
       const routeProject = currentPage.params.projectRef ?? '';
-      const taskView = ['All Issues', 'My Issues', 'Approvals', 'Board'].includes(view);
+      const taskView = isTaskView;
+      const legacyMyIssues = currentPage.route.id?.endsWith('/my-issues');
       const projectRef = routeProject || (taskView ? legacyProject : null);
       clearTimeout(searchTimer);
       project = '';
@@ -425,7 +429,7 @@
         : null;
       if (sequence !== routeSequence) return;
       const matchedProject = context?.project;
-      if (legacyProject || (matchedProject && routeProject !== matchedProject.key)) {
+      if (legacyMyIssues || legacyProject || (matchedProject && routeProject !== matchedProject.key)) {
         const params = new URLSearchParams(url.search);
         params.delete('project');
         const search = params.toString();
@@ -520,7 +524,7 @@
     });
   }
   async function focusSearch() {
-    if (!['All Issues', 'My Issues', 'Approvals', 'Board'].includes(view))
+    if (!isTaskView)
       await navigate('All Issues');
     await tick();
     searchInput?.focus();
@@ -941,7 +945,7 @@
     }
     if (event.key === 'c' && me) openCreate();
     if (event.key === '?') shortcuts = true;
-    if (!['All Issues', 'My Issues', 'Approvals'].includes(view) || !tasks.length || pending.tasks ||
+    if (!isIssueList || !tasks.length || pending.tasks ||
       busy || editing || rowReview || comment || feedback || linkUrl) return;
     const next = event.key === 'j' || event.key === 'ArrowDown';
     const previous = event.key === 'k' || event.key === 'ArrowUp';
@@ -990,15 +994,6 @@
 {#snippet issues()}
         <div class:issue-list-layout={view !== 'Board'}>
         <div class="filters">
-          {#if view === 'My Issues'}
-            <select aria-label="My issues filter" bind:value={myIssuesFilter} onchange={() => {
-              page = 0;
-              void loadTasks().catch((failure) => { error = (failure as Error).message; });
-            }}>
-              <option value="assignee">Assigned to me</option>
-              <option value="creator">Created by me</option>
-            </select>
-          {/if}
           <div class="search-field">
             <svg aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><circle cx="11" cy="11" r="7" /><path d="m16 16 4 4" /></svg><input
               bind:this={searchInput}
@@ -1629,12 +1624,12 @@
           >{/if}
       </div>
       <a href={projectHref('')} class="sidebar-item project-nav" class:chosen={!project}
-        aria-current={!project && ['All Issues', 'My Issues', 'Approvals', 'Board'].includes(view) ? 'page' : undefined}
+        aria-current={!project && isTaskView ? 'page' : undefined}
         ><span class="project-glyph"><Icon name="grid" /></span>All projects</a>
       {#each projects as item}<div class="project-nav-row" class:chosen={project === String(item.id)}>
           <a href={projectHref(String(item.id))} class="sidebar-item project-nav"
             class:chosen={project === String(item.id)}
-            aria-current={project === String(item.id) && ['All Issues', 'My Issues', 'Approvals', 'Board'].includes(view) ? 'page' : undefined}
+            aria-current={project === String(item.id) && isTaskView ? 'page' : undefined}
             ><span class="project-glyph">{item.key.slice(0, 1)}</span>{item.name}</a>
           {#if owner}<a href={href('Project settings', String(item.id))}
               class="project-settings-button icon-button"
@@ -1693,24 +1688,24 @@
         <div>
           <h1>
             {view}<span class="heading-count"
-              >{!pending.page && !pending.tasks && loadedPage === currentPage.url.pathname + currentPage.url.search && ['All Issues', 'My Issues', 'Approvals', 'Board'].includes(view) ? total : ''}</span
+              >{!pending.page && !pending.tasks && loadedPage === currentPage.url.pathname + currentPage.url.search && isTaskView ? total : ''}</span
             >
           </h1>
-          <p>
-            {view === 'Approvals'
-              ? 'Good work starts with a clear decision. Review proposed changes.'
-              : view === 'Inbox'
-                ? 'The updates that need your attention.'
-                : view === 'Projects'
-                  ? 'Keep the work connected to its context.'
-                  : view === 'Settings'
-                    ? 'Your account, people and integrations.'
-                    : view === 'Project settings'
-                      ? 'Manage this project, its members, invitations and roles.'
-                      : view === 'My Issues'
-                        ? 'Your next steps, all in one place.'
+          {#if view !== 'Assigned to me' && view !== 'Created by me'}
+            <p>
+              {view === 'Approvals'
+                ? 'Good work starts with a clear decision. Review proposed changes.'
+                : view === 'Inbox'
+                  ? 'The updates that need your attention.'
+                  : view === 'Projects'
+                    ? 'Keep the work connected to its context.'
+                    : view === 'Settings'
+                      ? 'Your account, people and integrations.'
+                      : view === 'Project settings'
+                        ? 'Manage this project, its members, invitations and roles.'
                         : 'Everything your team is moving forward.'}
-          </p>
+            </p>
+          {/if}
         </div>
       </div>
       {#if pending.page || loadedPage !== currentPage.url.pathname + currentPage.url.search}

@@ -3,7 +3,8 @@ import { resolve } from '$app/paths';
 // Typed link destinations; SvelteKit owns route matching and navigation.
 const paths = {
   Inbox: '/inbox',
-  'My Issues': '/my-issues',
+  'Assigned to me': '/assigned-to-me',
+  'Created by me': '/created-by-me',
   Approvals: '/approvals',
   'All Issues': '/issues',
   Board: '/board',
@@ -26,7 +27,8 @@ export function pageUrl(view: string, projectRef = '', section = 'Account'): str
     const params = { projectRef };
     switch (view) {
       case 'All Issues': return resolve('/projects/[projectRef=project]/issues', params);
-      case 'My Issues': return resolve('/projects/[projectRef=project]/my-issues', params);
+      case 'Assigned to me': return resolve('/projects/[projectRef=project]/assigned-to-me', params);
+      case 'Created by me': return resolve('/projects/[projectRef=project]/created-by-me', params);
       case 'Approvals': return resolve('/projects/[projectRef=project]/approvals', params);
       case 'Board': return resolve('/projects/[projectRef=project]/board', params);
     }

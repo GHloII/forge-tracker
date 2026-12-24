@@ -158,16 +158,27 @@ test('pressing Enter submits the sign-in form', async ({ page }) => {
   await expect(page.getByRole('heading', { name: 'All Issues', exact: false })).toBeVisible();
 });
 
-test('My Issues switches from assigned to created issues', async ({ page }) => {
-  await page.goto('/my-issues');
-  await expect(page.getByText('No issues here yet')).toBeVisible();
-  const loaded = page.waitForRequest((request) => {
+test('assigned and created tabs use separate filters and keep the project scope', async ({ page }) => {
+  const assigned = page.waitForRequest((request) => {
     const url = new URL(request.url());
-    return url.pathname === '/api/tasks' && url.searchParams.get('creator') === '7'
-      && !url.searchParams.has('assignee');
+    return url.pathname === '/api/tasks' && url.searchParams.get('project') === '42'
+      && url.searchParams.get('assignee') === '7' && !url.searchParams.has('creator');
   });
-  await page.getByRole('combobox', { name: 'My issues filter' }).selectOption('creator');
-  await loaded;
+  await page.goto('/projects/TEST/assigned-to-me');
+  await assigned;
+  await expect(page.getByText('No issues here yet')).toBeVisible();
+  const created = page.waitForRequest((request) => {
+    const url = new URL(request.url());
+    return url.pathname === '/api/tasks' && url.searchParams.get('project') === '42'
+      && url.searchParams.get('creator') === '7' && !url.searchParams.has('assignee');
+  });
+  const createdTab = page.locator('.sidebar').getByRole('link', { name: 'Created by me', exact: true });
+  await createdTab.click();
+  await created;
+  await expect(page).toHaveURL('/projects/TEST/created-by-me');
+  await expect(createdTab).toHaveAttribute('aria-current', 'page');
+  await page.reload();
+  await expect(page.getByRole('heading', { name: 'Created by me', exact: false })).toBeVisible();
 });
 
 for (const overlapping of [false, true]) {
@@ -324,23 +335,23 @@ test('native links navigate with history and keep the workspace mounted', async 
   });
   await page.goto('/inbox');
   await expect(page.getByRole('heading', { name: 'Inbox', exact: true })).toBeVisible();
-  const link = page.locator('.sidebar').getByRole('link', { name: 'My Issues', exact: false });
-  await expect(link).toHaveAttribute('href', '/my-issues');
+  const link = page.locator('.sidebar').getByRole('link', { name: 'Assigned to me', exact: true });
+  await expect(link).toHaveAttribute('href', '/assigned-to-me');
   const tasks = page.waitForRequest((request) => {
     const url = new URL(request.url());
     return url.pathname === '/api/tasks' && url.searchParams.get('assignee') === '7';
   });
   await link.click();
   await tasks;
-  await expect(page).toHaveURL('/my-issues');
-  await expect(page.getByRole('heading', { name: 'My Issues', exact: false })).toBeVisible();
+  await expect(page).toHaveURL('/assigned-to-me');
+  await expect(page.getByRole('heading', { name: 'Assigned to me', exact: false })).toBeVisible();
   expect(meRequests).toBe(1);
   await page.goBack();
   await expect(page.getByRole('heading', { name: 'Inbox', exact: true })).toBeVisible();
   await page.goForward();
-  await expect(page).toHaveURL('/my-issues');
+  await expect(page).toHaveURL('/assigned-to-me');
   await page.reload();
-  await expect(page.getByRole('heading', { name: 'My Issues', exact: false })).toBeVisible();
+  await expect(page.getByRole('heading', { name: 'Assigned to me', exact: false })).toBeVisible();
 });
 
 test('project links use the key and scope issue queries by project ID', async ({ page }) => {
@@ -450,12 +461,13 @@ test('invitation fragments lead to the accepted project through native navigatio
 });
 
 test('task fragments open and close without changing the page or project', async ({ page }) => {
-  await page.goto('/my-issues?project=42#task=TEST-1');
+  await page.goto('/my-issues?project=42&from=bookmark#task=TEST-1');
   await expect(page.getByRole('heading', { name: 'Deep-linked issue', exact: true })).toBeVisible();
+  await expect(page).toHaveURL('/projects/TEST/assigned-to-me?from=bookmark#task=TEST-1');
   await page.getByRole('button', { name: 'Close issue', exact: true }).click();
-  await expect(page).toHaveURL('/projects/TEST/my-issues');
+  await expect(page).toHaveURL('/projects/TEST/assigned-to-me?from=bookmark');
   await expect(page.getByRole('heading', { name: 'Deep-linked issue', exact: true })).toHaveCount(0);
-  await expect(page.getByRole('heading', { name: 'My Issues', exact: false })).toBeVisible();
+  await expect(page.getByRole('heading', { name: 'Assigned to me', exact: false })).toBeVisible();
   await page.reload();
   await expect(page.locator('.breadcrumb')).toContainText('Sample project');
 });
@@ -518,10 +530,10 @@ test('arrow keys switch the open issue and preserve issue drafts', async ({ page
 test('sidebar links support opening a page in a new tab', async ({ page, context }) => {
   await page.goto('/inbox');
   const opened = context.waitForEvent('page');
-  await page.locator('.sidebar').getByRole('link', { name: 'My Issues', exact: false })
+  await page.locator('.sidebar').getByRole('link', { name: 'Created by me', exact: true })
     .click({ modifiers: ['ControlOrMeta'] });
   const tab = await opened;
-  await expect(tab).toHaveURL('/my-issues');
-  await expect(tab.getByRole('heading', { name: 'My Issues', exact: false })).toBeVisible();
+  await expect(tab).toHaveURL('/created-by-me');
+  await expect(tab.getByRole('heading', { name: 'Created by me', exact: false })).toBeVisible();
   await expect(page).toHaveURL('/inbox');
 });
