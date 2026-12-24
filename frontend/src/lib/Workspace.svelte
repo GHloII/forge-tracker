@@ -94,7 +94,10 @@
     searchInput = $state<HTMLInputElement>();
   let rowReview = $state<{ identifier: string; decision: string } | null>(null);
   let rowFeedback = $state('');
-  let revisionPreview = $state<Entry | null>(null);
+  let revisionPreview = $state<{
+    revision: number; title: string; type: string; category: string; description: string;
+    previous_revision: number | null; next_revision: number | null;
+  } | null>(null);
   let detail = $state<Entry | null>(null),
     task = $derived<Task | null>(detail?.task ?? null),
     editing = $state(false),
@@ -108,6 +111,9 @@
       labels: '',
     }),
     preview = $state(false);
+  let revisionNavigation = $derived<{
+    undoRevision: number | null; redoRevision: number | null; previousRevision: number | null;
+  } | undefined>(detail?.revisionNavigation);
   let comments = $state<Entry[]>([]),
     activity = $state<Entry[]>([]),
     commentPage = $state(0),
@@ -608,8 +614,26 @@
       }
       if (sequence !== detailSequence) return;
       editing = false;
+      revisionPreview = null;
       await refreshTask();
     });
+  }
+  async function showRevision(revision: number | null | undefined) {
+    if (!task || !revision) return;
+    if (revision === task.revision) {
+      revisionPreview = null;
+      return;
+    }
+    await run(async () => {
+      const sequence = detailSequence;
+      const result = await api<NonNullable<typeof revisionPreview>>(
+        `/tasks/${task!.identifier}/revisions/${revision}`);
+      if (sequence === detailSequence) revisionPreview = result;
+    });
+  }
+  function moveRevision(direction: 'UNDO' | 'REDO') {
+    revisionPreview = null;
+    return taskAction('revisions', { direction });
   }
   async function taskAction(action: string, body: Entry) {
     await run(async () => {
@@ -1765,24 +1789,34 @@
             <span>Created by</span><span>{name(task.creatorId)} · {date(task.createdAt)}</span>
           </div>
           <div class="description">
-            {#if task.revision > 1}<div class="revision-toolbar">
-                <span class="fine">Requirements · revision {task.revision}</span><button
-                  disabled={busy}
-                  onclick={() =>
-                    run(async () => {
-                      revisionPreview = revisionPreview
-                        ? null
-                        : await api(
-                            '/tasks/' + task!.identifier + '/revisions/' + (task!.revision - 1),
-                          );
-                    })}
-                  >{revisionPreview
-                    ? 'Hide previous revision'
-                    : 'Compare previous revision'}</button
-                >
+            {#if revisionNavigation?.previousRevision}
+              <div class="revision-toolbar">
+                <span class="fine">Requirements · revision {task.revision}</span>
+                <div class="revision-actions">
+                  {#if canEdit && !task.archived}
+                    <button disabled={busy || !revisionNavigation.undoRevision}
+                      title="Restore earlier requirements as a new revision for approval"
+                      onclick={() => moveRevision('UNDO')}>Undo</button>
+                    <button disabled={busy || !revisionNavigation.redoRevision}
+                      title="Reapply requirements as a new revision for approval"
+                      onclick={() => moveRevision('REDO')}>Redo</button>
+                  {/if}
+                  <button disabled={busy} onclick={() => {
+                    if (revisionPreview) revisionPreview = null;
+                    else void showRevision(revisionNavigation?.previousRevision);
+                  }}>{revisionPreview ? 'Hide revision history' : 'Browse revisions'}</button>
+                </div>
               </div>
               {#if revisionPreview}<div class="previous-revision">
-                  <h2>Previous revision {revisionPreview.revision}</h2>
+                  <div class="revision-toolbar">
+                    <h2>Revision {revisionPreview.revision}</h2>
+                    <div class="revision-actions">
+                      <button disabled={busy || !revisionPreview.previous_revision}
+                        onclick={() => showRevision(revisionPreview?.previous_revision)}>Older</button>
+                      <button disabled={busy || !revisionPreview.next_revision}
+                        onclick={() => showRevision(revisionPreview?.next_revision)}>Newer</button>
+                    </div>
+                  </div>
                   <strong>{revisionPreview.title}</strong>
                   <p class="fine">
                     {label(revisionPreview.type)} · {revisionPreview.category || 'No category'}

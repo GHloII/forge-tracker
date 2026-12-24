@@ -425,6 +425,64 @@ class TrackerIntegrationTest {
   }
 
   @Test
+  void requirementsCanBeUndoneAndRedoneWithoutReusingApproval() throws Exception {
+    var undo = TaskService.RevisionDirection.UNDO;
+    var redo = TaskService.RevisionDirection.REDO;
+    Task first = tasks.create(developer, project,
+        new TaskInput("First", "Original requirements", "BUG", "LOW", "Planning", List.of()));
+    Task second = tasks.update(developer, first.identifier(), first.version(), input("Second"));
+    Task third = tasks.update(developer, first.identifier(), second.version(),
+        new TaskInput("Third", "Final requirements", "FEATURE", "HIGH", "", List.of("keep"), "LARGE"));
+    Task approved = tasks.approve(owner, first.identifier(), third.version(), "APPROVED", "");
+    assertThatThrownBy(() -> tasks.moveRevision(developer, first.identifier(), third.version(), undo))
+        .isInstanceOf(Problem.class);
+    assertThatThrownBy(() -> tasks.moveRevision(other, first.identifier(), approved.version(), undo))
+        .isInstanceOf(Problem.class);
+
+    String endpoint = "/api/tasks/" + first.identifier() + "/revisions";
+    mvc.perform(org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post(endpoint)
+        .contentType("application/json")
+        .content(json.writeValueAsString(Map.of("version", approved.version(), "direction", "UNDO")))
+        .with(org.springframework.security.test.web.servlet.request.SecurityMockMvcRequestPostProcessors.user(developer.username()))
+        .with(org.springframework.security.test.web.servlet.request.SecurityMockMvcRequestPostProcessors.csrf()))
+        .andExpect(org.springframework.test.web.servlet.result.MockMvcResultMatchers.status().isOk())
+        .andExpect(org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath("$.title").value("Second"))
+        .andExpect(org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath("$.approval").value("PENDING"));
+
+    Task undone = tasks.get(developer, first.identifier());
+    assertThat(undone.revision()).isEqualTo(third.revision() + 1);
+    assertThat(undone.status()).isEqualTo("BACKLOG");
+    assertThat(undone.priority()).isEqualTo("HIGH");
+    assertThat(undone.effort()).isEqualTo("LARGE");
+    assertThat(undone.labels()).contains("keep");
+    Task oldest = tasks.moveRevision(developer, first.identifier(), undone.version(), undo);
+    assertThat(oldest.title()).isEqualTo("First");
+    assertThat(oldest.description()).isEqualTo("Original requirements");
+    assertThat(oldest.type()).isEqualTo("BUG");
+    assertThat(oldest.category()).isEqualTo("Planning");
+    assertThatThrownBy(() -> tasks.moveRevision(developer, first.identifier(), oldest.version(), undo))
+        .isInstanceOf(Problem.class).hasMessage("Nothing to undo.");
+
+    Task replayed = tasks.moveRevision(developer, first.identifier(), oldest.version(), redo);
+    assertThat(replayed.title()).isEqualTo("Second");
+    Task newest = tasks.moveRevision(developer, first.identifier(), replayed.version(), redo);
+    assertThat(newest.title()).isEqualTo("Third");
+    assertThat(tasks.details(developer, first.identifier()).get("approvals").toString())
+        .contains("APPROVED");
+    assertThatThrownBy(() -> tasks.moveRevision(developer, first.identifier(), newest.version(), redo))
+        .isInstanceOf(Problem.class).hasMessage("Nothing to redo.");
+
+    Task rewind = tasks.moveRevision(developer, first.identifier(), newest.version(), undo);
+    Task branch = tasks.update(developer, first.identifier(), rewind.version(), input("New direction"));
+    assertThatThrownBy(() -> tasks.moveRevision(developer, first.identifier(), branch.version(), redo))
+        .isInstanceOf(Problem.class).hasMessage("Nothing to redo.");
+    assertThat(tasks.moveRevision(developer, first.identifier(), branch.version(), undo).title())
+        .isEqualTo("Second");
+    assertThat(tasks.revision(developer, first.identifier(), third.revision()))
+        .containsEntry("title", "Third");
+  }
+
+  @Test
   void issueDescriptionsAcceptLongMarkdownAndReportTheirOwnLimit() {
     String markdown = "## Requirements\n".repeat(62_500);
     Task task = tasks.create(owner, project,

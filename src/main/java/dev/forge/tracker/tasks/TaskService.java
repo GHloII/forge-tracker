@@ -100,7 +100,7 @@ public class TaskService {
         now,
         now);
     Task task = repository.get(identifier);
-    snapshot(task, actor);
+    snapshot(task, actor, null, null);
     subscribe(actor, identifier, true);
     events.emit(actor, task, "APPROVAL_REQUESTED", "Proposal submitted for revision 1", true);
     return task;
@@ -155,14 +155,52 @@ public class TaskService {
         significant ? "PENDING" : task.approval(),
         significant ? "BACKLOG" : task.status(),
         task.id());
-    if (significant) snapshot(repository.get(identifier), actor);
+    Task updated = repository.get(identifier);
+    if (significant) snapshot(updated, actor, task.revision(), null);
     events.emit(
         actor,
-        repository.get(identifier),
+        updated,
         significant ? "APPROVAL_REQUESTED" : "TASK_UPDATED",
         significant ? "Requirements changed; prior approval invalidated." : "Properties updated.",
         significant);
-    return repository.get(identifier);
+    return updated;
+  }
+
+  public enum RevisionDirection { UNDO, REDO }
+
+  private record RevisionState(
+      String title, String description, String type, String category,
+      Integer undoRevision, Integer redoRevision) {}
+
+  private record RevisionNavigation(
+      Integer undoRevision, Integer redoRevision, Integer previousRevision) {}
+
+  public Task moveRevision(Actor actor, String identifier, int version, RevisionDirection direction) {
+    Task task = editable(actor, identifier, version);
+    canEdit(actor, task);
+    if (direction == null) throw Problem.bad("Choose undo or redo.");
+    RevisionNavigation navigation = revisionNavigation(task);
+    boolean undo = direction == RevisionDirection.UNDO;
+    Integer target = undo ? navigation.undoRevision() : navigation.redoRevision();
+    if (target == null) throw Problem.conflict(undo ? "Nothing to undo." : "Nothing to redo.");
+    RevisionState restored = db.one(
+        RevisionState.class,
+        "SELECT title,description,type,category,undo_revision,redo_revision FROM task_revisions"
+            + " WHERE task_id=? AND revision=?",
+        task.id(), target);
+    touch(task);
+    db.execute(
+        "UPDATE tasks SET title=?,description=?,type=?,category=?,revision=revision+1,"
+            + " approval='PENDING',status='BACKLOG' WHERE id=?",
+        restored.title(), restored.description(), restored.type(), restored.category(), task.id());
+    Task updated = repository.get(identifier);
+    Integer current = task.revision();
+    // Keep the current snapshot on the opposite stack so another move can reverse this one.
+    snapshot(updated, actor, undo ? restored.undoRevision() : current,
+        undo ? current : restored.redoRevision());
+    events.emit(actor, updated, "APPROVAL_REQUESTED",
+        "Restored requirements from revision " + target + "; prior approval invalidated.", true);
+    return updated;
   }
 
   public Task approve(
@@ -289,6 +327,8 @@ public class TaskService {
     return Map.of(
         "task",
         task,
+        "revisionNavigation",
+        revisionNavigation(task),
         "subscribed",
         db.one(
                 Long.class,
@@ -330,11 +370,20 @@ public class TaskService {
         size);
   }
 
-  private void snapshot(Task task, Actor actor) {
+  private RevisionNavigation revisionNavigation(Task task) {
+    return db.one(
+        RevisionNavigation.class,
+        "SELECT r.undo_revision,r.redo_revision,(SELECT max(p.revision) FROM task_revisions p"
+            + " WHERE p.task_id=r.task_id AND p.revision < r.revision) AS previous_revision"
+            + " FROM task_revisions r WHERE r.task_id=? AND r.revision=?",
+        task.id(), task.revision());
+  }
+
+  private void snapshot(Task task, Actor actor, Integer undoRevision, Integer redoRevision) {
     db.execute(
         "INSERT INTO"
-            + " task_revisions(task_id,revision,title,description,type,category,author_id,created_at)"
-            + " VALUES(?,?,?,?,?,?,?,?)",
+            + " task_revisions(task_id,revision,title,description,type,category,author_id,created_at,"
+            + " undo_revision,redo_revision) VALUES(?,?,?,?,?,?,?,?,?,?)",
         task.id(),
         task.revision(),
         task.title(),
@@ -342,7 +391,9 @@ public class TaskService {
         task.type(),
         task.category(),
         actor.id(),
-        Instant.now().toString());
+        Instant.now().toString(),
+        undoRevision,
+        redoRevision);
   }
 
   public List<Map<String, Object>> revisions(Actor actor, String identifier, int page) {
@@ -359,7 +410,13 @@ public class TaskService {
   public Map<String, Object> revision(Actor actor, String identifier, int revision) {
     Task task = get(actor, identifier);
     return db
-        .rows("SELECT * FROM task_revisions WHERE task_id=? AND revision=?", task.id(), revision)
+        .rows(
+            "SELECT r.*,(SELECT max(p.revision) FROM task_revisions p WHERE p.task_id=r.task_id"
+                + " AND p.revision < r.revision) AS previous_revision,"
+                + " (SELECT min(n.revision) FROM task_revisions n WHERE n.task_id=r.task_id"
+                + " AND n.revision > r.revision) AS next_revision"
+                + " FROM task_revisions r WHERE r.task_id=? AND r.revision=?",
+            task.id(), revision)
         .stream()
         .findFirst()
         .orElseThrow(Problem::missing);

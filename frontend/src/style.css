@@ -1277,10 +1277,16 @@ button:has(> kbd) {
 }
 .revision-toolbar {
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
   justify-content: space-between;
   gap: 12px;
   margin-bottom: 15px;
+}
+.revision-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
 }
 .revision-toolbar button {
   font-size: 1rem;
@@ -1296,7 +1302,7 @@ button:has(> kbd) {
 .previous-revision h2 {
   font-size: 1rem;
   color: var(--muted);
-  margin-bottom: 10px;
+  margin: 0;
 }
 .previous-revision > strong {
   font-size: 1rem;

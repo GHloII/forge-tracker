@@ -68,6 +68,8 @@ public class TaskController {
 
   public record Version(int version) {}
 
+  public record RevisionMove(int version, TaskService.RevisionDirection direction) {}
+
   public record Comment(String body) {}
 
   public record Link(String kind, String url) {}
@@ -145,6 +147,11 @@ public class TaskController {
   public Object revisions(
       Authentication auth, @PathVariable String id, @RequestParam(defaultValue = "0") int page) {
     return tasks.revisions(identity.actor(auth), id, page);
+  }
+
+  @PostMapping("/{id}/revisions")
+  public Object moveRevision(Authentication auth, @PathVariable String id, @RequestBody RevisionMove move) {
+    return tasks.moveRevision(identity.actor(auth), id, move.version(), move.direction());
   }
 
   @GetMapping("/{id}/revisions/{revision}")
