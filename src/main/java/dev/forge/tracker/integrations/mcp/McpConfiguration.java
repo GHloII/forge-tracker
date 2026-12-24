@@ -12,6 +12,7 @@ import io.modelcontextprotocol.spec.*;
 import java.time.Duration;
 import java.util.*;
 import java.util.function.BiFunction;
+import org.springframework.boot.info.BuildProperties;
 import org.springframework.context.annotation.*;
 import org.springframework.web.servlet.function.*;
 
@@ -51,6 +52,7 @@ public class McpConfiguration {
       WebMvcStreamableServerTransportProvider transport,
       TaskService tasks,
       ProjectService projects,
+      BuildProperties build,
       ObjectMapper mapper) {
     List<McpServerFeatures.SyncToolSpecification> tools = new ArrayList<>();
     Map<String, Object> list =
@@ -269,7 +271,7 @@ public class McpConfiguration {
             },
             mapper));
     return McpServer.sync(transport)
-        .serverInfo("forge-tracker", "1.0.0")
+        .serverInfo("forge-tracker", build.getVersion())
         .capabilities(McpSchema.ServerCapabilities.builder().tools(false).build())
         .tools(tools)
         .build();

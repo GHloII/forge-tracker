@@ -124,7 +124,7 @@ cd frontend
 npm run check
 ```
 
-The runnable application is `build/libs/forge-tracker-1.0.0.jar`. On Windows, use `gradlew.bat`. The build uses system-compatible Gradle launcher encoding for paths containing non-ASCII characters, while Java sources are compiled as UTF-8.
+The runnable application is `build/libs/forge-tracker.jar`. The app version is set in `frontend/package.json` and included in the JAR's build metadata and the MCP server information. On Windows, use `gradlew.bat`. The build uses system-compatible Gradle launcher encoding for paths containing non-ASCII characters, while Java sources are compiled as UTF-8.
 
 Configuration: `DATA_DIR` (default `./data`), `PORT` (8080), `PUBLIC_ORIGIN`, `COOKIE_SECURE` (true), `BOOTSTRAP_USER`, `BOOTSTRAP_PASSWORD`, and standard JVM `JAVA_TOOL_OPTIONS`.
 

@@ -17,6 +17,7 @@ import java.util.*;
 import java.util.concurrent.*;
 import org.junit.jupiter.api.*;
 import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.boot.info.BuildProperties;
 import org.springframework.boot.test.context.SpringBootTest;
 import org.springframework.boot.test.web.server.LocalServerPort;
 import org.springframework.test.context.DynamicPropertyRegistry;
@@ -61,6 +62,7 @@ class TrackerIntegrationTest {
   @Autowired MarkdownImport importer;
   @Autowired Attachments attachments;
   @Autowired ObjectMapper json;
+  @Autowired BuildProperties build;
   @Autowired org.springframework.test.web.servlet.MockMvc mvc;
   @LocalServerPort int port;
   Actor owner, developer, other, agent;
@@ -972,6 +974,8 @@ class TrackerIntegrationTest {
             1);
     assertThat(init.status()).isEqualTo(200);
     assertThat(init.session()).isNotBlank();
+    assertThat(init.body().path("result").path("serverInfo").path("version").asText())
+        .isEqualTo(build.getVersion());
     return init.session();
   }
 
