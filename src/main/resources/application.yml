@@ -4,8 +4,11 @@ server:
   forward-headers-strategy: framework
   servlet:
     session:
-      timeout: 8h
+      timeout: ${FORGE_SESSION_LIFETIME:30d}
+      persistent: true
+      tracking-modes: cookie
       cookie:
+        max-age: ${FORGE_SESSION_LIFETIME:30d}
         http-only: true
         secure: ${COOKIE_SECURE:true}
         same-site: strict

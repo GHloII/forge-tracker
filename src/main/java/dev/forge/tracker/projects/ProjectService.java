@@ -4,6 +4,7 @@ import dev.forge.tracker.auth.*;
 import dev.forge.tracker.common.Problem;
 import dev.forge.tracker.persistence.Database;
 import java.util.*;
+import org.springframework.http.HttpStatus;
 import org.springframework.security.crypto.password.PasswordEncoder;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
@@ -50,6 +51,26 @@ public class ProjectService {
             .orElseThrow(Problem::missing),
         "participants",
         participants(actor, id));
+  }
+
+  public Map<String, Object> context(Actor actor, String reference) {
+    if (reference.matches("[0-9]+")) {
+      try {
+        return context(actor, Long.parseLong(reference));
+      } catch (NumberFormatException invalidId) {
+        throw Problem.missing();
+      }
+    }
+    if (!reference.matches("[A-Za-z][A-Za-z0-9]{1,9}")) throw Problem.missing();
+    String key = reference.toUpperCase(Locale.ROOT);
+    long id = db.optional(Long.class, "SELECT id FROM projects WHERE key=?", key)
+        .orElseThrow(Problem::missing);
+    try {
+      return context(actor, id);
+    } catch (Problem problem) {
+      if (problem.status == HttpStatus.FORBIDDEN) throw Problem.missing();
+      throw problem;
+    }
   }
 
   public List<Map<String, Object>> participants(Actor actor, long id) {

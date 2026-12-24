@@ -144,11 +144,14 @@ public class McpConfiguration {
             "title",
             string("1-240 characters"),
             "description",
-            string("Markdown requirements, max 100000 characters"),
+            Map.of("type", "string", "description", "Markdown requirements, max 1,000,000 characters",
+                "maxLength", TaskInput.MAX_DESCRIPTION_LENGTH),
             "type",
             enumeration("FEATURE", "BUG", "IMPROVEMENT", "RESEARCH"),
             "priority",
             enumeration("URGENT", "HIGH", "MEDIUM", "LOW", "NONE"),
+            "effort",
+            enumeration("SMALL", "MEDIUM", "LARGE", "NONE"),
             "category",
             string("Category, max 120 characters"),
             "labels",
@@ -176,7 +179,8 @@ public class McpConfiguration {
             "update_task",
             "Replace editable task fields. Supply title and current version. Title, description,"
                 + " type or category changes increment revision, invalidate approval and return"
-                + " task to BACKLOG/PENDING. Preserve unchanged fields from get_task.",
+                + " task to BACKLOG/PENDING. Preserve unchanged fields from get_task. Omit effort"
+                + " to preserve the current estimate, or use NONE to clear it.",
             updateFields,
             List.of("identifier", "version", "title"),
             (actor, a) ->
@@ -406,6 +410,7 @@ public class McpConfiguration {
         text(a, "type", "FEATURE"),
         text(a, "priority", "MEDIUM"),
         text(a, "category", ""),
-        (List<String>) a.getOrDefault("labels", List.of()));
+        (List<String>) a.getOrDefault("labels", List.of()),
+        text(a, "effort", null));
   }
 }

@@ -85,14 +85,15 @@ public class TaskService {
     String now = Instant.now().toString();
     db.execute(
         "INSERT INTO"
-            + " tasks(project_id,identifier,title,description,type,priority,status,approval,creator_id,category,labels,created_at,updated_at)"
-            + " VALUES(?,?,?,?,?,?,'BACKLOG','PENDING',?,?,?,?,?)",
+            + " tasks(project_id,identifier,title,description,type,priority,effort,status,approval,creator_id,category,labels,created_at,updated_at)"
+            + " VALUES(?,?,?,?,?,?,NULLIF(?,'NONE'),'BACKLOG','PENDING',?,?,?,?,?)",
         project,
         identifier,
         input.title(),
         input.description(),
         input.type(),
         input.priority(),
+        input.effort(),
         actor.id(),
         input.category(),
         encode(input.labels()),
@@ -140,12 +141,14 @@ public class TaskService {
     touch(task);
     db.execute(
         "UPDATE tasks SET"
-            + " title=?,description=?,type=?,priority=?,category=?,labels=?,revision=revision+?,approval=?,status=?"
+            + " title=?,description=?,type=?,priority=?,effort=NULLIF(COALESCE(?,effort),'NONE'),"
+            + " category=?,labels=?,revision=revision+?,approval=?,status=?"
             + " WHERE id=?",
         input.title(),
         input.description(),
         input.type(),
         input.priority(),
+        input.effort(),
         input.category(),
         encode(input.labels()),
         significant ? 1 : 0,

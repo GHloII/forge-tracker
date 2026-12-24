@@ -41,9 +41,9 @@ public class WorkspaceController {
     return projects.list(identity.actor(auth));
   }
 
-  @GetMapping("/projects/{id}")
-  public Object context(Authentication auth, @PathVariable long id) {
-    return projects.context(identity.actor(auth), id);
+  @GetMapping("/projects/{reference}")
+  public Object context(Authentication auth, @PathVariable String reference) {
+    return projects.context(identity.actor(auth), reference);
   }
 
   public record ProjectInput(String key, String name, String description, String repository) {}

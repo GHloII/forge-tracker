@@ -5,7 +5,13 @@
   import { page as currentPage } from '$app/state';
   import { pageUrl } from './navigation';
 
-  let { view, section = 'Account', children }: { view: string; section?: string; children: Snippet } = $props();
+  let { view, section = 'Account', theme, setTheme, children }: {
+    view: string;
+    section?: string;
+    theme: 'system' | 'dark' | 'light';
+    setTheme: (theme: 'system' | 'dark' | 'light') => void;
+    children: Snippet;
+  } = $props();
   setWorkspaceViews({
     get issues() { return issues; },
     get inbox() { return inbox; },
@@ -22,9 +28,11 @@
   import ProjectSettings from './ProjectSettings.svelte';
   import {
     api,
+    ApiError,
     refreshCsrf,
     statuses,
     priorities,
+    effortLevels,
     types,
     label,
     type Actor,
@@ -67,7 +75,9 @@
     password = $state('');
   let project = $state(''),
     projects = $state<Project[]>([]),
+    scopedProject = $state<Project | null>(null),
     people = $state<Person[]>([]);
+  type ProjectContext = { project: Project; participants: Person[] };
   let projectPeople = $state<Record<number, Person[]>>({});
   let tasks = $state<Task[]>([]),
     total = $state(0),
@@ -75,6 +85,7 @@
     query = $state(''),
     statusFilter = $state(''),
     priorityFilter = $state(''),
+    myIssuesFilter = $state<'assignee' | 'creator'>('assignee'),
     sort = $state('updated'),
     showArchived = $state(false),
     subscribed = $state(false);
@@ -92,6 +103,7 @@
       description: '',
       type: 'FEATURE',
       priority: 'MEDIUM',
+      effort: 'NONE',
       category: '',
       labels: '',
     }),
@@ -105,6 +117,7 @@
     tab = $state('Comments'),
     comment = $state(''),
     feedback = $state('');
+  let editBase: { version: number; values: typeof draft } | null = null;
   let linkKind = $state('PR'),
     linkUrl = $state('');
   let createOpen = $state(false),
@@ -114,6 +127,7 @@
       description: '',
       type: 'FEATURE',
       priority: 'MEDIUM',
+      effort: 'NONE',
       category: '',
       labels: '',
     });
@@ -131,6 +145,7 @@
     mcpUrl = $state('');
   let projectForm = $state({ key: '', name: '', description: '', repository: '' }),
     projectEditId = $state<number | null>(null),
+    projectKeyEdited = $state(false),
     projectFormOpen = $state(false);
   let importOpen = $state(false),
     importProject = $state(''),
@@ -139,7 +154,6 @@
     importPreview = $state<Entry[] | null>(null);
   let passwordForm = $state({ current: '', replacement: '' }),
     shortcuts = $state(false),
-    theme = $state('dark'),
     toast = $state('');
   const navigation = [
     { name: 'Inbox', icon: 'M18 9a6 6 0 0 0-12 0c0 7-3 7-3 9h18c0-2-3-2-3-9 M10 22h4' },
@@ -157,7 +171,9 @@
     DONE: '#80bca5',
     CANCELLED: '#777780',
   };
-  let currentProject = $derived(projects.find((p) => String(p.id) === project));
+  let currentProject = $derived(scopedProject ?? projects.find((p) => String(p.id) === project));
+  let issueProjects = $derived(scopedProject && !projects.some(p => p.id === scopedProject?.id)
+    ? [...projects, scopedProject] : projects);
   let owner = $derived(me?.kind === 'OWNER');
   let canManage = $derived(managesProject(task?.projectId ?? Number(project)));
   let canWrite = $derived(
@@ -229,11 +245,6 @@
         .filter(Boolean),
     };
   }
-  function setTheme(value: string) {
-    theme = value;
-    localStorage.setItem('forge-theme', value);
-    document.documentElement.dataset.theme = value;
-  }
   async function initialize() {
     me = await api<Actor>('/me');
     projects = await api<Project[]>('/projects');
@@ -288,6 +299,7 @@
       people = [];
       projectPeople = {};
       projects = [];
+      scopedProject = null;
       tasks = [];
       notifications = [];
       unread = 0;
@@ -310,12 +322,13 @@
       await refreshCsrf();
     });
   }
-  async function loadPeople() {
+  async function loadPeople(context?: ProjectContext | null) {
     const actorId = me?.id;
     const selectedProject = project;
     if (selectedProject) {
-      const data = await api<Entry>(`/projects/${selectedProject}`);
+      const data = context ?? await api<ProjectContext>(`/projects/${selectedProject}`);
       if (me?.id !== actorId || project !== selectedProject) return;
+      scopedProject = data.project;
       projectPeople[Number(selectedProject)] = data.participants;
       people = data.participants;
     } else {
@@ -342,7 +355,7 @@
       if (query) params.set('q', query);
       if (statusFilter) params.set('status', statusFilter);
       if (priorityFilter) params.set('priority', priorityFilter);
-      if (view === 'My Issues' && me) params.set('assignee', String(me.id));
+      if (view === 'My Issues' && me) params.set(myIssuesFilter, String(me.id));
       if (view === 'Approvals') params.set('approval', 'PENDING');
       const result = await api<Page<Task>>('/tasks?' + params);
       if (sequence !== loadSequence) return;
@@ -350,7 +363,7 @@
       total = result.total;
       selected = new Set();
       rowReview = null;
-      focusIndex = 0;
+      focusIndex = task ? tasks.findIndex((item) => item.identifier === task?.identifier) : 0;
     });
   }
   async function loadNotifications() {
@@ -365,22 +378,21 @@
     });
   }
   function href(next: string, selectedProject = project, section = settingsTab) {
-    return pageUrl(next, selectedProject, section);
+    const key = issueProjects.find(item => String(item.id) === selectedProject)?.key;
+    return pageUrl(next, key ?? selectedProject, section);
   }
   async function loadPageData() {
-    const legacyProject = currentPage.url.searchParams.get('project');
-    if (legacyProject) {
-      const params = new URLSearchParams(currentPage.url.search);
-      params.delete('project');
-      const search = params.toString();
-      await goto(href(view, currentPage.params.projectId ?? legacyProject) + (search ? `?${search}` : '') + currentPage.url.hash, { replaceState: true });
-      return;
-    }
     await withLoading('page', async () => {
-      loadedPage = currentPage.url.pathname + currentPage.url.search;
+      const url = currentPage.url;
       const sequence = ++routeSequence;
+      loadedPage = url.pathname + url.search;
+      const legacyProject = url.searchParams.get('project');
+      const routeProject = currentPage.params.projectRef ?? '';
+      const taskView = ['All Issues', 'My Issues', 'Approvals', 'Board'].includes(view);
+      const projectRef = routeProject || (taskView ? legacyProject : null);
       clearTimeout(searchTimer);
-      project = currentPage.params.projectId ?? '';
+      project = '';
+      scopedProject = null;
       settingsTab = !owner && ['People', 'Audit log'].includes(section) ? 'Account' : section;
       page = 0;
       showArchived = false;
@@ -396,11 +408,31 @@
       detail = null;
       editing = false;
       error = '';
-      await loadPeople();
+      const listedProject = projects.find(item =>
+        item.key === projectRef?.toUpperCase() || String(item.id) === projectRef);
+      const context = projectRef
+        ? await api<ProjectContext>(`/projects/${encodeURIComponent(listedProject?.id ?? projectRef)}`)
+          .catch(failure => {
+            if (sequence === routeSequence) throw failure;
+            return null;
+          })
+        : null;
+      if (sequence !== routeSequence) return;
+      const matchedProject = context?.project;
+      if (legacyProject || (matchedProject && routeProject !== matchedProject.key)) {
+        const params = new URLSearchParams(url.search);
+        params.delete('project');
+        const search = params.toString();
+        await goto(pageUrl(view, matchedProject?.key ?? '', section) + (search ? `?${search}` : '') + currentPage.url.hash, { replace: true });
+        if (loading) await loadPageData();
+        return;
+      }
+      project = matchedProject ? String(matchedProject.id) : '';
+      await loadPeople(context);
       if (sequence !== routeSequence) return;
       if (view === 'Settings') await loadSettings();
       else if (view === 'Inbox') await loadNotifications();
-      else if (['All Issues', 'My Issues', 'Approvals', 'Board'].includes(view)) await loadTasks();
+      else if (taskView) await loadTasks();
       if (sequence !== routeSequence) return;
       await syncTaskFragment();
     });
@@ -451,6 +483,7 @@
   }
   let detailSequence = 0;
   async function openTask(id: string) {
+    focusIndex = tasks.findIndex((item) => item.identifier === id);
     await withLoading('detail', async () => {
       const sequence = ++detailSequence;
       const actorId = me?.id;
@@ -476,7 +509,7 @@
         if (sequence !== detailSequence) return;
         replaceState(`${currentPage.url.pathname}${currentPage.url.search}#task=${encodeURIComponent(id)}`, currentPage.state);
       } catch (e) {
-        error = (e as Error).message;
+        if (me?.id === actorId && sequence === detailSequence) error = (e as Error).message;
       }
     });
   }
@@ -512,27 +545,68 @@
     if (task) detail = await api(`/tasks/${task.identifier}`);
     await Promise.all([loadDiscussion(), loadTasks(), loadNotifications()]);
   }
+  function editableValues(issue: Task): typeof draft {
+    return {
+      title: issue.title,
+      description: issue.description,
+      type: issue.type,
+      priority: issue.priority,
+      effort: issue.effort ?? 'NONE',
+      category: issue.category,
+      labels: labels(issue.labels).join(', '),
+    };
+  }
   function editTask() {
     if (!task) return;
-    draft = {
-      title: task.title,
-      description: task.description,
-      type: task.type,
-      priority: task.priority,
-      category: task.category,
-      labels: labels(task.labels).join(', '),
-    };
+    draft = editableValues(task);
+    editBase = { version: task.version, values: { ...draft } };
     editing = true;
     preview = false;
   }
   async function saveTask(event: SubmitEvent) {
     event.preventDefault();
     await run(async () => {
-      draft.description = await descriptionImages.upload(draft.description, task!.identifier);
-      await api(`/tasks/${task!.identifier}`, 'PUT', {
-        version: task!.version,
-        task: input(draft),
-      });
+      if (!task || !editBase) return;
+      const identifier = task.identifier;
+      const endpoint = `/tasks/${identifier}`;
+      const sequence = detailSequence;
+      const base = editBase;
+      const values = { ...draft, description: await descriptionImages.upload(draft.description, identifier) };
+      if (sequence !== detailSequence) return;
+      draft = values;
+      const save = (version: number) => api(endpoint, 'PUT', { version, task: input(values) });
+      try {
+        await save(base.version);
+      } catch (failure) {
+        if (!(failure instanceof ApiError) || failure.status !== 409) throw failure;
+        const latest = await api<Entry>(endpoint);
+        if (sequence !== detailSequence) return;
+        detail = latest;
+        if (latest.task.archived) {
+          editing = false;
+          throw new Error('This issue was archived while you were editing.');
+        }
+        if (latest.task.version === base.version) throw failure;
+        const current = editableValues(latest.task);
+        const conflicts: string[] = [];
+        const fields: (keyof typeof draft)[] = ['title', 'description', 'type', 'priority', 'effort', 'category', 'labels'];
+        for (const field of fields) {
+          if (values[field] === base.values[field]) values[field] = current[field];
+          else if (current[field] !== base.values[field] && current[field] !== values[field]) conflicts.push(field);
+        }
+        draft = { ...values };
+        editBase = { version: latest.task.version, values: current };
+        if (conflicts.length)
+          throw new Error(`Another edit changed ${conflicts.join(', ')}. Review your draft and save again to apply your values.`);
+        try {
+          await save(latest.task.version);
+        } catch (retryFailure) {
+          if (retryFailure instanceof ApiError && retryFailure.status === 409)
+            throw new Error('The issue changed again. Save again to retry with your current draft.');
+          throw retryFailure;
+        }
+      }
+      if (sequence !== detailSequence) return;
       editing = false;
       await refreshTask();
     });
@@ -597,6 +671,7 @@
       description: '',
       type: 'FEATURE',
       priority: 'MEDIUM',
+      effort: 'NONE',
       category: '',
       labels: '',
     };
@@ -726,8 +801,18 @@
       await loadSettings();
     });
   }
+  function projectKeyFromName(name: string) {
+    const words = name.normalize('NFKD').replace(/\p{Mark}/gu, '').toUpperCase().match(/[A-Z0-9]+/g) ?? [];
+    const compact = words.join('');
+    if (!compact) return 'PR';
+    const initials = words.map(word => word[0]).join('');
+    let key = compact.length > 10 && initials.length >= 2 ? initials : compact;
+    if (!/^[A-Z]/.test(key)) key = 'P' + key;
+    return key.padEnd(2, '1').slice(0, 10);
+  }
   function projectEditor(item?: Project) {
     projectEditId = item?.id ?? null;
+    projectKeyEdited = false;
     projectForm = item
       ? {
           key: item.key,
@@ -811,39 +896,51 @@
     };
   }
   function keyboard(event: KeyboardEvent) {
+    if (event.defaultPrevented || event.isComposing || event.altKey || event.ctrlKey || event.metaKey) return;
     if (event.key === 'Escape') {
+      if (createOpen) {
+        if (!busy) createOpen = false;
+        return;
+      }
       if (rowReview) { rowReview = null; return; }
-      createOpen = false;
       shortcuts = false;
       projectFormOpen = false;
       importOpen = false;
       closeTask();
       return;
     }
-    if ((event.target as HTMLElement).closest('input,textarea,select,[contenteditable]')) return;
+    if (!(event.target instanceof Element) || event.target.closest('input,textarea,select,[contenteditable]')) return;
+    if (createOpen || projectFormOpen || importOpen || shortcuts) return;
     if (event.key === '/') {
       event.preventDefault();
       void focusSearch();
     }
     if (event.key === 'c' && me) openCreate();
     if (event.key === '?') shortcuts = true;
-    if (event.key === 'j' || event.key === 'ArrowDown') {
+    if (!['All Issues', 'My Issues', 'Approvals'].includes(view) || !tasks.length || pending.tasks ||
+      busy || editing || rowReview || comment || feedback || linkUrl) return;
+    const next = event.key === 'j' || event.key === 'ArrowDown';
+    const previous = event.key === 'k' || event.key === 'ArrowUp';
+    if (next || previous) {
       event.preventDefault();
-      focusIndex = Math.min(focusIndex + 1, tasks.length - 1);
-      document.getElementById(`row-${focusIndex}`)?.scrollIntoView({ block: 'nearest' });
+      const rowButton = event.target.closest('.row-open');
+      const focusedRow = rowButton?.closest('.issue-row');
+      const index = focusedRow ? Number(focusedRow.id.slice('row-'.length)) : focusIndex;
+      const adjacent = index < 0 ? (next ? 0 : tasks.length - 1) : index + (next ? 1 : -1);
+      const item = tasks[adjacent];
+      if (!item) return;
+      focusIndex = adjacent;
+      const row = document.getElementById(`row-${adjacent}`);
+      row?.scrollIntoView({ block: 'nearest' });
+      if (rowButton) row?.querySelector<HTMLButtonElement>('.row-open')?.focus({ preventScroll: true });
+      if (detail || pending.detail) void openTask(item.identifier);
+      return;
     }
-    if (event.key === 'k' || event.key === 'ArrowUp') {
-      event.preventDefault();
-      focusIndex = Math.max(focusIndex - 1, 0);
-      document.getElementById(`row-${focusIndex}`)?.scrollIntoView({ block: 'nearest' });
-    }
-    if ((event.target as HTMLElement).closest('button,a') && event.key === 'Enter') return;
-    if (event.key === 'Enter' && tasks[focusIndex] && !detail)
+    if (event.key === 'Enter' && !event.target.closest('button,a') && tasks[focusIndex] && !detail)
       void openTask(tasks[focusIndex].identifier);
   }
   onMount(() => {
     invitationToken = new URLSearchParams(location.hash.slice(1)).get('invite') ?? '';
-    setTheme(localStorage.getItem('forge-theme') ?? 'dark');
     let alive = true;
     initialize()
       .catch((failure) => {
@@ -869,6 +966,15 @@
 {#snippet issues()}
         <div class:issue-list-layout={view !== 'Board'}>
         <div class="filters">
+          {#if view === 'My Issues'}
+            <select aria-label="My issues filter" bind:value={myIssuesFilter} onchange={() => {
+              page = 0;
+              void loadTasks().catch((failure) => { error = (failure as Error).message; });
+            }}>
+              <option value="assignee">Assigned to me</option>
+              <option value="creator">Created by me</option>
+            </select>
+          {/if}
           <div class="search-field">
             <svg aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><circle cx="11" cy="11" r="7" /><path d="m16 16 4 4" /></svg><input
               bind:this={searchInput}
@@ -994,7 +1100,7 @@
             {#each tasks as item, i (item.identifier)}
               <div class="issue-row" class:done={item.status === 'DONE'} class:focused={focusIndex === i} class:selected={selected.has(item.identifier)} id={`row-${i}`}>
                 <div class="select-cell"><input type="checkbox" aria-label={`Select ${item.identifier}`} checked={selected.has(item.identifier)} onchange={() => toggleSelect(item.identifier)} /></div>
-                <button class="row-open" onclick={() => { focusIndex = i; void openTask(item.identifier); }} aria-label={`Open ${item.identifier}: ${item.title}, priority ${label(item.priority)}`}>
+                <button class="row-open" onclick={() => openTask(item.identifier)} aria-current={task?.identifier === item.identifier ? 'true' : undefined} aria-label={`Open ${item.identifier}: ${item.title}, priority ${label(item.priority)}`}>
                   <span class="priority" data-priority={item.priority} title={`Priority: ${label(item.priority)}`}></span>
                   <span class="issue-id">{item.identifier}</span>
                   <span class="issue-title" title={item.title}><strong>{item.title}</strong>
@@ -1054,7 +1160,7 @@
                   ? 'New proposals will appear here for review.'
                   : 'Create an issue to give your team a clear next step.'}
             </p>
-            {#if view !== 'Approvals' && projects.length}<button onclick={openCreate}
+            {#if view !== 'Approvals' && issueProjects.length}<button onclick={openCreate}
                 ><Icon name="plus" /> Create issue</button
               >{/if}
           </div>{/if}
@@ -1233,23 +1339,13 @@
             {@render projectTags(selectedMcpProjects(), ids => mcpProjects = ids)}
           {/snippet}
           {#if settingsTab === 'Account'}<section>
-              <div class="mcp-toolbar">
-                <h2>MCP access</h2>
-                {@render mcpProjectPicker()}
-                <button disabled={busy || !selectedMcpProjects().length} onclick={() => me && connectMcp(me.id, me.username)}>Connect using a token</button>
-              </div>
-              <button disabled={busy || !mcpUrl} aria-describedby="mcp-login-help" onclick={() => run(async () => {
-                await navigator.clipboard.writeText(mcpUrl);
-                notify('MCP URL copied');
-              })}>Copy MCP URL</button>
-              <p class="muted" id="mcp-login-help">The connection uses the Forge account you’re signed in to in your browser.</p>
-            </section><section>
               <h2>Appearance</h2>
               <p class="muted">Choose how Forge looks on this device.</p>
               <div class="theme-options">
-                <button class:active={theme === 'dark'} onclick={() => setTheme('dark')}
+                <button class:active={theme === 'system'} aria-pressed={theme === 'system'} onclick={() => setTheme('system')}>System</button>
+                <button class:active={theme === 'dark'} aria-pressed={theme === 'dark'} onclick={() => setTheme('dark')}
                   ><Icon name="moon" /> Dark</button
-                ><button class:active={theme === 'light'} onclick={() => setTheme('light')}
+                ><button class:active={theme === 'light'} aria-pressed={theme === 'light'} onclick={() => setTheme('light')}
                   ><Icon name="sun" /> Light</button
                 >
               </div>
@@ -1339,8 +1435,16 @@
               </form></details>
             </section>
           {:else if settingsTab === 'MCP connections'}<section>
-              <h2>MCP connections</h2>
-              <p class="muted">Connect MCP from your Account or the People list. Access is limited by the linked account and project.</p>
+              <div class="mcp-toolbar">
+                <h2>MCP connections</h2>
+                {@render mcpProjectPicker()}
+                <button disabled={busy || !selectedMcpProjects().length} onclick={() => me && connectMcp(me.id, me.username)}>Connect using a token</button>
+              </div>
+              <button disabled={busy || !mcpUrl} aria-describedby="mcp-login-help" onclick={() => run(async () => {
+                await navigator.clipboard.writeText(mcpUrl);
+                notify('MCP URL copied');
+              })}>Copy MCP URL</button>
+              <p class="muted" id="mcp-login-help">Signing in with the MCP URL uses the Forge account in your browser.</p>
               <div class="member-list">
                 {#each tokens as token}<div>
                     <strong>{token.account_name ?? token.name}</strong>
@@ -1550,7 +1654,7 @@
             >/</span
           >{view}
         </div>
-        <button class="primary small" onclick={openCreate} disabled={!projects.length}
+        <button class="primary small" onclick={openCreate} disabled={!issueProjects.length}
           ><Icon name="plus" /> New issue <kbd>C</kbd></button
         >
       </header>
@@ -1602,7 +1706,7 @@
     <aside class="detail-panel" aria-label={`Issue ${task.identifier}`}>
       <header class="panel-header">
         <span
-          ><span class="muted">{projects.find((p) => p.id === task!.projectId)?.name}</span><span
+          ><span class="muted">{issueProjects.find((p) => p.id === task!.projectId)?.name}</span><span
             class="slash">/</span
           >{task.identifier}</span
         ><button class="icon-button" aria-label="Close issue" onclick={closeTask}><Icon name="close" /></button>
@@ -1617,51 +1721,13 @@
               disabled={busy}
               onclick={() => taskAction('archive', { archived: !task!.archived })}
               >{task.archived ? 'Restore' : 'Archive'}</button
-            >{/if}{#if canEdit && !task.archived}<button onclick={editTask}>Edit</button>{/if}
+            >{/if}{#if canEdit && !task.archived && !editing}<button disabled={busy} onclick={editTask}>Edit</button>{/if}
         </div>
         {#if task.archived}<div class="notice">
             This issue is archived. Its identifier is preserved.
           </div>{/if}
-        {#if editing}<form class="edit-form" onsubmit={saveTask}>
-            <label
-              >Title<input
-                class="title-input"
-                bind:value={draft.title}
-                maxlength="240"
-                required
-              /></label
-            ><div class="description-label"
-              >Description<DescriptionEditor
-                bind:value={draft.description}
-                pasteImage={pasteDescription}
-                readonly={busy}
-                /></div
-            ><button type="button" class="text-button" onclick={() => (preview = !preview)}
-              >{preview ? 'Hide preview' : 'Preview Markdown'}</button
-            >{#if preview}<Markdown content={draft.description} {openTask} />{/if}
-            <div class="form-grid">
-              <label
-                >Type<select bind:value={draft.type}
-                  >{#each types as t}<option value={t}>{label(t)}</option>{/each}</select
-                ></label
-              ><label
-                >Priority<select bind:value={draft.priority}
-                  >{#each priorities as p}<option value={p}>{label(p)}</option>{/each}</select
-                ></label
-              ><label>Category<input bind:value={draft.category} maxlength="120" /></label><label
-                >Labels (comma separated)<input bind:value={draft.labels} /></label
-              >
-            </div>
-            <p class="fine">
-              Title, description, type and category changes require a new approval.
-            </p>
-            <div class="form-actions">
-              <button type="button" onclick={() => (editing = false)}>Cancel</button><button
-                class="primary"
-                disabled={busy}>Save changes</button
-              >
-            </div>
-          </form>
+        {#if editing}
+          {@render issueForm(draft, false)}
         {:else}<h1 class="detail-title">{task.title}</h1>
           <div class="properties">
             <span>Status</span><select
@@ -1674,6 +1740,7 @@
                 >{/each}</select
             ><span>Priority</span><strong class="priority-text" data-priority={task.priority}
               >{label(task.priority)}</strong
+            ><span>Estimated effort</span><span>{task.effort ? label(task.effort) : 'Not estimated'}</span
             ><span>Assignee</span><select
               aria-label="Issue assignee"
               disabled={busy || task.archived || !canManage}
@@ -1916,63 +1983,77 @@
   {/if}
 {/if}
 
-{#if createOpen}<div class="modal-backdrop">
-    <div
-      use:trapFocus
-      class="modal"
-      role="dialog"
-      aria-modal="true"
-      aria-label="Create issue"
-      tabindex="-1"
-    >
-      <header>
-        <h2>New issue</h2>
-        <button class="icon-button" aria-label="Close" onclick={() => (createOpen = false)}
-          ><Icon name="close" /></button
-        >
-      </header>
-      <form onsubmit={create}>
-        <label
-          >Project<select bind:value={createProject} required
-            ><option value="">Select project</option>{#each projects as p}<option value={String(p.id)}
-                >{p.name}</option
-              >{/each}</select
-          ></label
-        ><label>Issue title<input
-            class="title-input"
-            bind:value={newTask.title}
-            required
-            maxlength="240"
-          /></label
-        ><div class="description-label">Description<DescriptionEditor
-            bind:value={newTask.description}
-            pasteImage={pasteDescription}
-            readonly={busy}
-            placeholder="Describe the problem, requirements and expected outcome…"
-            /></div>
-        <div class="form-grid">
-          <label
-            >Type<select bind:value={newTask.type}
-              >{#each types as t}<option value={t}>{label(t)}</option>{/each}</select
-            ></label
-          ><label
-            >Priority<select bind:value={newTask.priority}
-              >{#each priorities as p}<option value={p}>{label(p)}</option>{/each}</select
-            ></label
-          ><label>Category<input bind:value={newTask.category} maxlength="120" /></label><label
-            >Labels<input bind:value={newTask.labels} placeholder="Comma separated" /></label
-          >
-        </div>
-        <p class="fine">New issues start in Backlog and require human approval before work can begin.</p>
-        <footer>
-          <button type="button" onclick={() => (createOpen = false)}>Cancel</button><button
-            class="primary"
-            disabled={busy || !createProject}>Create issue</button
-          >
-        </footer>
-      </form>
+{#snippet issueForm(values: typeof draft, creating: boolean)}
+  <form class="edit-form" onsubmit={creating ? create : saveTask}>
+    {#if creating}
+      <label>
+        Project
+        <select bind:value={createProject} required disabled={busy}>
+          <option value="">Select project</option>
+          {#each issueProjects as item}<option value={String(item.id)}>{item.name}</option>{/each}
+        </select>
+      </label>
+    {/if}
+    <label>
+      {creating ? 'Issue title' : 'Title'}
+      <input class="title-input" bind:value={values.title} required maxlength="240" readonly={busy} />
+    </label>
+    <div class="properties issue-form-properties">
+      <label><span>Type</span><select bind:value={values.type} disabled={busy}>
+        {#each types as type}<option value={type}>{label(type)}</option>{/each}
+      </select></label>
+      <label><span>Priority</span><select bind:value={values.priority} disabled={busy}>
+        {#each priorities as priority}<option value={priority}>{label(priority)}</option>{/each}
+      </select></label>
+      <label><span>Estimated effort</span><select bind:value={values.effort} disabled={busy}>
+        <option value="NONE">Not estimated</option>
+        {#each effortLevels as level}<option value={level}>{label(level)}</option>{/each}
+      </select></label>
+      <label><span>Category</span><input bind:value={values.category} maxlength="120" readonly={busy} /></label>
+      <label><span>Labels</span><input bind:value={values.labels} placeholder="Comma separated" readonly={busy} /></label>
     </div>
-  </div>{/if}
+    <div class="description-label">
+      Description
+      <DescriptionEditor bind:value={values.description} pasteImage={pasteDescription} readonly={busy} />
+    </div>
+    {#if !creating}
+      <button type="button" class="text-button" onclick={() => (preview = !preview)}>
+        {preview ? 'Hide preview' : 'Preview Markdown'}
+      </button>
+      {#if preview}<Markdown content={values.description} {openTask} />{/if}
+    {/if}
+    <p class="fine">
+      {creating
+        ? 'New issues start in Backlog and require human approval before work can begin.'
+        : 'Title, description, type and category changes require a new approval.'}
+    </p>
+    <div class="form-actions">
+      <button type="button" disabled={busy} onclick={() => {
+        if (creating) createOpen = false;
+        else editing = false;
+      }}>Cancel</button>
+      <button class="primary" disabled={busy || (creating && !createProject)}>
+        {creating ? 'Create issue' : 'Save changes'}
+      </button>
+    </div>
+  </form>
+{/snippet}
+
+{#if createOpen}
+  <div class="modal-backdrop">
+    <div use:trapFocus class="detail-panel" role="dialog" aria-modal="true" aria-label="Create issue" tabindex="-1">
+      <header class="panel-header">
+        <span>New issue</span>
+        <button class="icon-button" aria-label="Close" disabled={busy} onclick={() => (createOpen = false)}>
+          <Icon name="close" />
+        </button>
+      </header>
+      <div class="panel-scroll">
+        {@render issueForm(newTask, true)}
+      </div>
+    </div>
+  </div>
+{/if}
 {#if projectFormOpen}<div class="modal-backdrop">
     <div
       use:trapFocus
@@ -1990,10 +2071,21 @@
       </header>
       <form onsubmit={saveProject}>
         <div class="form-grid">
-          <label>Project name<input bind:value={projectForm.name} required maxlength="100" /></label
+          <label>Project name<input
+              bind:value={projectForm.name}
+              oninput={(event) => {
+                if (!projectEditId && !projectKeyEdited) {
+                  const name = event.currentTarget.value;
+                  projectForm.key = name.trim() ? projectKeyFromName(name) : '';
+                }
+              }}
+              required
+              maxlength="100"
+            /></label
           ><label
             >Permanent key<input
               bind:value={projectForm.key}
+              oninput={() => (projectKeyEdited = true)}
               disabled={!!projectEditId}
               placeholder="GAME"
               pattern={'[A-Z][A-Z0-9]{1,9}'}

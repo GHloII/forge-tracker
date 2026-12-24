@@ -98,6 +98,26 @@ class TrackerIntegrationTest {
   }
 
   @Test
+  void projectContextLooksUpKeysAndIdsWithoutExposingPrivateKeys() throws Exception {
+    var requester = org.springframework.security.test.web.servlet.request.SecurityMockMvcRequestPostProcessors
+        .user(developer.username());
+    String key = db.one(String.class, "SELECT key FROM projects WHERE id=?", project);
+    for (String reference : List.of(String.valueOf(project), key.toLowerCase(Locale.ROOT))) {
+      mvc.perform(org.springframework.test.web.servlet.request.MockMvcRequestBuilders
+          .get("/api/projects/{reference}", reference).with(requester))
+          .andExpect(org.springframework.test.web.servlet.result.MockMvcResultMatchers.status().isOk())
+          .andExpect(org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath("$.project.key").value(key));
+    }
+    String privateKey = db.one(String.class, "SELECT key FROM projects WHERE id=?", isolated);
+    for (String reference : List.of(privateKey, "NOPE999999")) {
+      mvc.perform(org.springframework.test.web.servlet.request.MockMvcRequestBuilders
+          .get("/api/projects/{reference}", reference).with(requester))
+          .andExpect(org.springframework.test.web.servlet.result.MockMvcResultMatchers.status().isNotFound())
+          .andExpect(org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath("$.code").value("NOT_FOUND"));
+    }
+  }
+
+  @Test
   void agentAccessIsCappedByLinkedHumanAccount() {
     projects.bindAgent(owner, agent.id(), developer.id());
     projects.member(owner, project, agent.id(), "MANAGE");
@@ -386,6 +406,36 @@ class TrackerIntegrationTest {
   }
 
   @Test
+  void effortIsOptionalPlanningMetadataAndOlderClientsPreserveIt() {
+    TaskInput input = input("Estimate work");
+    Task task = tasks.create(owner, project, new TaskInput(
+        input.title(), input.description(), input.type(), input.priority(), input.category(),
+        input.labels(), "SMALL"));
+    assertThat(task.effort()).isEqualTo("SMALL");
+    task = tasks.approve(owner, task.identifier(), task.version(), "APPROVED", "");
+    int revision = task.revision();
+    task = tasks.update(owner, task.identifier(), task.version(), input);
+    assertThat(task.effort()).isEqualTo("SMALL");
+    task = tasks.update(owner, task.identifier(), task.version(), new TaskInput(
+        input.title(), input.description(), input.type(), input.priority(), input.category(),
+        input.labels(), "NONE"));
+    assertThat(task.effort()).isNull();
+    assertThat(task.approval()).isEqualTo("APPROVED");
+    assertThat(task.revision()).isEqualTo(revision);
+  }
+
+  @Test
+  void issueDescriptionsAcceptLongMarkdownAndReportTheirOwnLimit() {
+    String markdown = "## Requirements\n".repeat(62_500);
+    Task task = tasks.create(owner, project,
+        new TaskInput("Long issue", markdown, null, null, null, null));
+    assertThat(task.description()).isEqualTo(markdown);
+    assertThatThrownBy(() -> new TaskInput("Too long", markdown + "!", null, null, null, null))
+        .isInstanceOf(Problem.class)
+        .hasMessageContaining("Description must contain at most 1,000,000 characters");
+  }
+
+  @Test
   void significantChangesInvalidateApprovalButLabelsDoNot() {
     Task task = approvedAssigned(developer);
     int revision = task.revision();
@@ -656,6 +706,22 @@ class TrackerIntegrationTest {
     assertThatThrownBy(() -> tasks.approve(owner, proposal.identifier(), proposal.version(), "APPROVED", ""))
         .isInstanceOf(Problem.class);
     assertThat(reviewed.approval()).isEqualTo("CHANGES_REQUESTED");
+  }
+
+  @Test
+  void issueListFiltersCreatedIssuesIndependentlyOfAssignee() throws Exception {
+    Task authored = tasks.create(developer, project, input("My unassigned issue"));
+    Task assigned = tasks.create(owner, project, input("Someone else's issue"));
+    tasks.assign(owner, assigned.identifier(), assigned.version(), developer.id());
+    tasks.create(owner, isolated, input("Private issue"));
+
+    var list = org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get("/api/tasks")
+        .param("creator", String.valueOf(developer.id()))
+        .with(org.springframework.security.test.web.servlet.request.SecurityMockMvcRequestPostProcessors.user(developer.username()));
+    mvc.perform(list)
+        .andExpect(org.springframework.test.web.servlet.result.MockMvcResultMatchers.status().isOk())
+        .andExpect(org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath("$.total").value(1))
+        .andExpect(org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath("$.items[0].identifier").value(authored.identifier()));
   }
 
   @Test
@@ -1197,6 +1263,11 @@ class TrackerIntegrationTest {
                 .build(),
             HttpResponse.BodyHandlers.ofString());
     assertThat(login.statusCode()).isEqualTo(200);
+    HttpCookie browserSession = cookies.getCookieStore().getCookies().stream()
+        .filter(cookie -> cookie.getName().equals("JSESSIONID"))
+        .findFirst().orElseThrow();
+    assertThat(browserSession.getMaxAge()).isEqualTo(Duration.ofDays(30).toSeconds());
+    assertThat(browserSession.isHttpOnly()).isTrue();
     var response =
         client.send(
             HttpRequest.newBuilder(URI.create(base + "/api/projects")).GET().build(),
@@ -1254,5 +1325,17 @@ class TrackerIntegrationTest {
                 .path("title")
                 .asText())
         .isEqualTo("REST proposal");
+
+    var logout = client.send(HttpRequest.newBuilder(URI.create(base + "/api/logout"))
+        .header(c.path("header").asText(), c.path("token").asText())
+        .POST(HttpRequest.BodyPublishers.noBody()).build(), HttpResponse.BodyHandlers.ofString());
+    assertThat(logout.statusCode()).isEqualTo(200);
+    assertThat(logout.headers().allValues("Set-Cookie").stream().flatMap(value -> HttpCookie.parse(value).stream())
+        .anyMatch(cookie -> cookie.getName().equals("JSESSIONID") && cookie.getMaxAge() == 0)).isTrue();
+    var expiredSession = HttpClient.newHttpClient().send(
+        HttpRequest.newBuilder(URI.create(base + "/api/projects"))
+            .header("Cookie", browserSession.getName() + "=" + browserSession.getValue()).GET().build(),
+        HttpResponse.BodyHandlers.ofString());
+    assertThat(expiredSession.statusCode()).isEqualTo(401);
   }
 }

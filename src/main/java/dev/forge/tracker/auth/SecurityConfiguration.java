@@ -5,13 +5,19 @@ import dev.forge.tracker.persistence.Database;
 import jakarta.servlet.*;
 import jakarta.servlet.http.*;
 import java.io.IOException;
+import java.io.UncheckedIOException;
 import java.nio.charset.StandardCharsets;
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.nio.file.attribute.PosixFilePermissions;
 import java.security.MessageDigest;
 import java.util.Base64;
 import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.regex.Pattern;
 import org.springframework.beans.factory.annotation.Value;
+import org.springframework.boot.web.servlet.server.AbstractServletWebServerFactory;
+import org.springframework.boot.web.server.WebServerFactoryCustomizer;
 import org.springframework.context.annotation.*;
 import org.springframework.core.annotation.Order;
 import org.springframework.core.io.support.PathMatchingResourcePatternResolver;
@@ -29,6 +35,29 @@ import org.springframework.web.filter.OncePerRequestFilter;
 
 @Configuration
 public class SecurityConfiguration {
+  @Bean
+  WebServerFactoryCustomizer<AbstractServletWebServerFactory> browserSessionStore(
+      @Value("${tracker.data-dir}") String dataDirectory) {
+    return factory -> {
+      var session = factory.getSession();
+      if (!session.isPersistent() || session.getStoreDir() != null) return;
+
+      Path directory = Path.of(dataDirectory).resolve("browser-sessions").toAbsolutePath();
+      try {
+        if (directory.getFileSystem().supportedFileAttributeViews().contains("posix")) {
+          var permissions = PosixFilePermissions.fromString("rwx------");
+          Files.createDirectories(directory, PosixFilePermissions.asFileAttribute(permissions));
+          Files.setPosixFilePermissions(directory, permissions);
+        } else {
+          Files.createDirectories(directory);
+        }
+      } catch (IOException ex) {
+        throw new UncheckedIOException("Could not prepare the browser session directory", ex);
+      }
+      session.setStoreDir(directory.toFile());
+    };
+  }
+
   @Bean
   PasswordEncoder passwords() {
     return new BCryptPasswordEncoder(12);
@@ -147,6 +176,7 @@ public class SecurityConfiguration {
         .logout(
             l ->
                 l.logoutUrl("/api/logout")
+                    .deleteCookies("JSESSIONID")
                     .logoutSuccessHandler((q, r, a) -> json(r, 200, "OK", "Signed out.")))
         .exceptionHandling(
             e ->

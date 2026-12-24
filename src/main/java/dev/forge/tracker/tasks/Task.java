@@ -8,6 +8,7 @@ public record Task(
     String description,
     String type,
     String priority,
+    String effort,
     String status,
     String approval,
     long creatorId,

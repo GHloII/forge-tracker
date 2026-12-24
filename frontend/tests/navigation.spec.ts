@@ -18,7 +18,7 @@ test('paste an image into an issue description', async ({ page }) => {
   await expect.poll(() => editor.locator('img').evaluate((image) => (image as HTMLImageElement).naturalWidth)).toBe(1);
   await page.keyboard.press('Backspace');
   await expect(editor.locator('img')).toHaveCount(0);
-  await page.keyboard.press('Control+z');
+  await page.keyboard.press('ControlOrMeta+z');
   await expect(editor.locator('img')).toHaveCount(1);
   await expect(editor).toHaveText('Before after');
   await page.getByRole('button', { name: 'Preview Markdown' }).click();
@@ -61,7 +61,7 @@ test('pasted images in a new issue are attached after creation', async ({ page }
     await route.fulfill({ json: {} });
   });
   await page.goto('/issues');
-  await page.getByRole('button', { name: '+ New issue' }).click();
+  await page.getByRole('button', { name: 'New issue' }).click();
   const dialog = page.getByRole('dialog', { name: 'Create issue' });
   await dialog.getByLabel('Issue title').fill('Screenshot issue');
   await dialog.getByRole('textbox', { name: 'Description' }).fill('First line');
@@ -138,6 +138,80 @@ test('an unauthenticated visitor still sees sign in', async ({ page }) => {
   await expect(page.getByRole('heading', { name: 'Welcome to Forge' })).toBeVisible();
   await expect(page.locator('.app-shell')).toHaveCount(0);
 });
+
+test('pressing Enter submits the sign-in form', async ({ page }) => {
+  let signedIn = false;
+  await page.route('**/api/me', (route) => signedIn
+    ? route.fallback()
+    : route.fulfill({ status: 401, json: { message: 'Authentication required.' } }));
+  await page.route('**/api/login', async (route) => {
+    const credentials = new URLSearchParams(route.request().postData() ?? '');
+    expect(credentials.get('username')).toBe('owner');
+    signedIn = true;
+    await route.fulfill({ json: {} });
+  });
+  await page.goto('/issues');
+  await page.getByLabel('Username').fill('owner');
+  const password = page.getByLabel('Password', { exact: true });
+  await password.fill('test-password');
+  await password.press('Enter');
+  await expect(page.getByRole('heading', { name: 'All Issues', exact: false })).toBeVisible();
+});
+
+test('My Issues switches from assigned to created issues', async ({ page }) => {
+  await page.goto('/my-issues');
+  await expect(page.getByText('No issues here yet')).toBeVisible();
+  const loaded = page.waitForRequest((request) => {
+    const url = new URL(request.url());
+    return url.pathname === '/api/tasks' && url.searchParams.get('creator') === '7'
+      && !url.searchParams.has('assignee');
+  });
+  await page.getByRole('combobox', { name: 'My issues filter' }).selectOption('creator');
+  await loaded;
+});
+
+for (const overlapping of [false, true]) {
+  test(`a concurrent issue edit ${overlapping ? 'preserves the draft for confirmation' : 'merges independent changes'}`, async ({ page }) => {
+    let attempts = 0;
+    await page.route('**/api/tasks/TEST-1', async (route) => {
+      if (route.request().method() === 'GET') {
+        if (!attempts) return route.fallback();
+        return route.fulfill({ json: {
+          task: {
+            id: 1, projectId: 42, identifier: 'TEST-1',
+            title: overlapping ? 'Other title' : 'Deep-linked issue',
+            description: 'Other description', type: 'FEATURE', priority: 'MEDIUM',
+            status: 'BACKLOG', approval: 'APPROVED', creatorId: 7, assigneeId: null,
+            category: '', labels: '[]', version: 2, revision: 1,
+            createdAt: '2026-01-01T00:00:00Z', updatedAt: '2026-01-01T00:00:00Z',
+          },
+          subscribed: false, attachments: [], links: [], approvals: [],
+        } });
+      }
+      const payload = route.request().postDataJSON();
+      if (++attempts === 1) {
+        expect(payload.version).toBe(1);
+        return route.fulfill({ status: 409, json: { message: 'This task changed. Refresh before saving.' } });
+      }
+      expect(payload.version).toBe(2);
+      expect(payload.task).toMatchObject({ title: 'My title', description: 'Other description' });
+      return route.fulfill({ json: {} });
+    });
+    await page.goto('/issues#task=TEST-1');
+    await page.getByRole('button', { name: 'Edit', exact: true }).click();
+    await page.getByLabel('Title', { exact: true }).fill('My title');
+    const save = page.getByRole('button', { name: 'Save changes', exact: true });
+    await save.click();
+    if (overlapping) {
+      await expect(page.getByRole('alert').first()).toContainText('Another edit changed title.');
+      await expect(page.getByLabel('Title', { exact: true })).toHaveValue('My title');
+      expect(attempts).toBe(1);
+      await save.click();
+    }
+    await expect(save).toHaveCount(0);
+    expect(attempts).toBe(2);
+  });
+}
 
 test('navigation shows loading until issues arrive, then shows the empty state', async ({ page }) => {
   await page.goto('/projects');
@@ -220,7 +294,7 @@ test('issue columns fit their contents and priority indicators match their value
   expect(new Set(titleLefts).size).toBe(1);
   await expect(page.locator('.compact-issues .table-head')).toContainText('Approval');
   await expect(rows.locator('.approval-cell')).toHaveText([
-    '◇ Pending', 'Approved', 'Changes requested', '● Rejected', '◇ Pending',
+    'Pending', 'Approved', 'Changes requested', 'Rejected', 'Pending',
   ]);
   await expect(rows.first().locator('.approval-tag')).toHaveCSS('background-color', 'rgba(0, 0, 0, 0)');
   await expect(rows.first().locator('.approval-tag')).toHaveCSS('border-top-width', '0px');
@@ -269,51 +343,108 @@ test('native links navigate with history and keep the workspace mounted', async 
   await expect(page.getByRole('heading', { name: 'My Issues', exact: false })).toBeVisible();
 });
 
-test('project links and the project selector update the URL and issue query', async ({ page }) => {
+test('project links use the key and scope issue queries by project ID', async ({ page }) => {
   await page.goto('/board');
   await page.locator('.sidebar .project-nav').filter({ hasText: 'Sample project' }).click();
-  await expect(page).toHaveURL('/board?project=42');
-  await expect(page.getByRole('combobox', { name: 'Project', exact: true })).toHaveValue('42');
-  await page.getByRole('link', { name: 'List', exact: false }).click();
-  await expect(page).toHaveURL('/issues?project=42');
+  await expect(page).toHaveURL('/projects/TEST/board');
+  const projectTasks = page.waitForRequest((request) => {
+    const url = new URL(request.url());
+    return url.pathname === '/api/tasks' && url.searchParams.get('project') === '42';
+  });
+  await page.locator('.sidebar').getByRole('link', { name: 'All Issues', exact: true }).click();
+  await projectTasks;
+  await expect(page).toHaveURL('/projects/TEST/issues');
   const tasks = page.waitForRequest((request) => {
     const url = new URL(request.url());
     return url.pathname === '/api/tasks' && !url.searchParams.has('project');
   });
-  await page.getByRole('combobox', { name: 'Project', exact: true }).selectOption('');
+  await page.locator('.sidebar').getByRole('link', { name: 'All projects', exact: true }).click();
   await tasks;
   await expect(page).toHaveURL('/issues');
   await page.goBack();
-  await expect(page).toHaveURL('/issues?project=42');
-  await expect(page.getByRole('combobox', { name: 'Project', exact: true })).toHaveValue('42');
+  await expect(page).toHaveURL('/projects/TEST/issues');
+  await expect(page.locator('.breadcrumb')).toContainText('Sample project');
 });
 
 test('settings use distinct file routes and survive refresh', async ({ page }) => {
+  await page.route('**/.well-known/oauth-protected-resource/mcp', route =>
+    route.fulfill({ json: { resource: 'https://forge.example/mcp' } }));
   await page.goto('/settings/account?project=42');
   await page.getByRole('link', { name: 'People', exact: true }).click();
-  await expect(page).toHaveURL('/settings/people?project=42');
+  await expect(page).toHaveURL('/settings/people');
   await expect(page.getByRole('heading', { name: 'People', exact: true })).toBeVisible();
   await page.reload();
   await expect(page.getByRole('heading', { name: 'People', exact: true })).toBeVisible();
   await page.getByRole('link', { name: 'MCP connections', exact: true }).click();
-  await expect(page).toHaveURL('/settings/mcp-connections?project=42');
+  await expect(page).toHaveURL('/settings/mcp-connections');
   await expect(page.getByRole('heading', { name: 'MCP connections', exact: true })).toBeVisible();
 });
 
-test('project settings with runtime IDs load and survive refresh', async ({ page }) => {
-  await page.goto('/projects/42/settings');
+test('MCP connections can be created from their settings tab', async ({ page }) => {
+  await page.route('**/.well-known/oauth-protected-resource/mcp', route =>
+    route.fulfill({ json: { resource: 'https://forge.example/mcp' } }));
+  await page.route('**/api/mcp-connections', async (route) => {
+    expect(route.request().method()).toBe('POST');
+    expect(route.request().postDataJSON()).toEqual({ account: 7, projects: [42] });
+    await route.fulfill({ json: { token: 'example-test-token' } });
+  });
+  await page.goto('/settings/account');
+  await expect(page.getByRole('heading', { name: 'Appearance' })).toBeVisible();
+  await expect(page.getByRole('button', { name: 'Connect using a token' })).toHaveCount(0);
+  await page.getByRole('link', { name: 'MCP connections' }).click();
+  await expect(page.getByRole('button', { name: 'Copy MCP URL' })).toBeEnabled();
+  await page.getByRole('button', { name: 'Connect using a token' }).click();
+  await expect(page.getByRole('textbox', { name: 'MCP bearer token' })).toHaveValue('example-test-token');
+});
+
+test('project keys follow the project name until manually edited', async ({ page }) => {
+  await page.goto('/projects');
+  await page.getByRole('button', { name: 'Create project', exact: true }).click();
+  const name = page.getByRole('textbox', { name: 'Project name', exact: true });
+  const key = page.getByRole('textbox', { name: 'Permanent key', exact: true });
+  await name.fill('Forge');
+  await expect(key).toHaveValue('FORGE');
+  await name.fill('Forge Project Tracker');
+  await expect(key).toHaveValue('FPT');
+  await key.fill('CUSTOM');
+  await name.fill('New project name');
+  await expect(key).toHaveValue('CUSTOM');
+});
+
+test('numeric project settings URLs redirect to the project key and survive refresh', async ({ page }) => {
+  await page.goto('/projects/42/settings?from=bookmark#details');
+  await expect(page).toHaveURL('/projects/TEST/settings?from=bookmark#details');
   await expect(page.getByRole('heading', { name: 'Project details', exact: true })).toBeVisible();
   await expect(page.getByRole('textbox', { name: 'Name', exact: true })).toHaveValue('Sample project');
   await page.reload();
   await expect(page.getByRole('textbox', { name: 'Name', exact: true })).toHaveValue('Sample project');
 });
 
+test('a project outside the project list opens by ID or key without loading other project contexts', async ({ page }) => {
+  const unlisted = { id: 77, key: 'OFFLIST', name: 'Unlisted project', description: '', repository: '' };
+  const contexts: string[] = [];
+  await page.route(/\/api\/projects\/(77|OFFLIST)$/, route =>
+    route.fulfill({ json: { project: unlisted, participants: [] } }));
+  await page.route('**/api/projects/77/roles', route => route.fulfill({ json: [] }));
+  await page.route('**/api/projects/77/invitations', route => route.fulfill({ json: [] }));
+  page.on('request', request => {
+    const path = new URL(request.url()).pathname;
+    if (/^\/api\/projects\/[^/]+$/.test(path)) contexts.push(path);
+  });
+  await page.goto('/projects/77/settings?from=bookmark#details');
+  await expect(page).toHaveURL('/projects/OFFLIST/settings?from=bookmark#details');
+  await expect(page.getByRole('textbox', { name: 'Name', exact: true })).toHaveValue('Unlisted project');
+  await page.reload();
+  await expect(page.getByRole('textbox', { name: 'Name', exact: true })).toHaveValue('Unlisted project');
+  expect(new Set(contexts)).toEqual(new Set(['/api/projects/77', '/api/projects/OFFLIST']));
+});
+
 test('invitation fragments lead to the accepted project through native navigation', async ({ page }) => {
   await page.goto('/#invite=test-invitation');
   await expect(page.getByRole('heading', { name: 'Join a project' })).toBeVisible();
   await page.getByRole('button', { name: 'Accept invitation' }).click();
-  await expect(page).toHaveURL('/issues?project=42');
-  await expect(page.getByRole('combobox', { name: 'Project', exact: true })).toHaveValue('42');
+  await expect(page).toHaveURL('/projects/TEST/issues');
+  await expect(page.locator('.breadcrumb')).toContainText('Sample project');
   await page.reload();
   await expect(page.getByRole('heading', { name: 'All Issues', exact: false })).toBeVisible();
 });
@@ -322,11 +453,66 @@ test('task fragments open and close without changing the page or project', async
   await page.goto('/my-issues?project=42#task=TEST-1');
   await expect(page.getByRole('heading', { name: 'Deep-linked issue', exact: true })).toBeVisible();
   await page.getByRole('button', { name: 'Close issue', exact: true }).click();
-  await expect(page).toHaveURL('/my-issues?project=42');
+  await expect(page).toHaveURL('/projects/TEST/my-issues');
   await expect(page.getByRole('heading', { name: 'Deep-linked issue', exact: true })).toHaveCount(0);
   await expect(page.getByRole('heading', { name: 'My Issues', exact: false })).toBeVisible();
   await page.reload();
-  await expect(page.getByRole('combobox', { name: 'Project', exact: true })).toHaveValue('42');
+  await expect(page.locator('.breadcrumb')).toContainText('Sample project');
+});
+
+test('system appearance follows browser changes until explicitly overridden', async ({ page }) => {
+  await page.route('**/.well-known/oauth-protected-resource/mcp', route =>
+    route.fulfill({ json: { resource: 'https://forge.example/mcp' } }));
+  await page.emulateMedia({ colorScheme: 'light' });
+  await page.goto('/settings/account');
+  const root = page.locator('html');
+  const system = page.getByRole('button', { name: 'System', exact: true });
+  await expect(system).toHaveAttribute('aria-pressed', 'true');
+  await expect(root).toHaveAttribute('data-theme', 'light');
+  await page.emulateMedia({ colorScheme: 'dark' });
+  await expect(root).toHaveAttribute('data-theme', 'dark');
+  await page.getByRole('button', { name: 'Light', exact: true }).click();
+  await expect(root).toHaveAttribute('data-theme', 'light');
+  await page.reload();
+  await expect(root).toHaveAttribute('data-theme', 'light');
+  await system.click();
+  await expect(root).toHaveAttribute('data-theme', 'dark');
+});
+
+test('arrow keys switch the open issue and preserve issue drafts', async ({ page }) => {
+  const first = {
+    id: 1, projectId: 42, identifier: 'TEST-1', title: 'Deep-linked issue',
+    description: '', type: 'FEATURE', priority: 'MEDIUM', effort: null, status: 'BACKLOG',
+    approval: 'APPROVED', creatorId: 7, assigneeId: null, category: '', labels: '[]',
+    subscribed: false, archived: false, version: 1, revision: 1,
+    createdAt: '2026-01-01T00:00:00Z', updatedAt: '2026-01-01T00:00:00Z',
+  };
+  const second = { ...first, id: 2, identifier: 'TEST-2', title: 'Next issue' };
+  const emptyPage = { items: [], total: 0, page: 0, size: 50 };
+  await page.route('**/api/tasks?*', route =>
+    route.fulfill({ json: { ...emptyPage, items: [first, second], total: 2 } }));
+  await page.route('**/api/tasks/TEST-2', route =>
+    route.fulfill({ json: { task: second, subscribed: false, attachments: [], links: [], approvals: [] } }));
+  await page.route(/\/api\/tasks\/TEST-2\/(comments|activity)\?/, route =>
+    route.fulfill({ json: emptyPage }));
+  await page.goto('/issues#task=TEST-1');
+  await expect(page.getByRole('heading', { name: first.title, exact: true })).toBeVisible();
+  await page.getByRole('button', { name: /^Open TEST-1:/ }).focus();
+  await page.keyboard.press('ArrowDown');
+  await expect(page).toHaveURL('/issues#task=TEST-2');
+  await expect(page.getByRole('heading', { name: second.title, exact: true })).toBeVisible();
+  await expect(page.getByRole('button', { name: /^Open TEST-2:/ })).toBeFocused();
+  await page.getByRole('textbox', { name: 'Search issues' }).press('ArrowUp');
+  await expect(page).toHaveURL('/issues#task=TEST-2');
+  await page.getByRole('button', { name: 'Edit', exact: true }).click();
+  const title = page.getByRole('textbox', { name: 'Title', exact: true });
+  await title.fill('Unsaved title');
+  await page.getByRole('button', { name: 'Save changes' }).press('ArrowUp');
+  await expect(title).toHaveValue('Unsaved title');
+  await expect(page).toHaveURL('/issues#task=TEST-2');
+  await page.getByRole('button', { name: 'Cancel', exact: true }).click();
+  await page.keyboard.press('ArrowUp');
+  await expect(page).toHaveURL('/issues#task=TEST-1');
 });
 
 test('sidebar links support opening a page in a new tab', async ({ page, context }) => {
