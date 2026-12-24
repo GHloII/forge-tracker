@@ -159,6 +159,12 @@ public class TaskController {
     return tasks.revision(identity.actor(auth), id, revision);
   }
 
+  @PostMapping("/{id}/revisions/{revision}/restore")
+  public Object restoreRevision(
+      Authentication auth, @PathVariable String id, @PathVariable int revision, @RequestBody Version input) {
+    return tasks.restoreRevision(identity.actor(auth), id, input.version(), revision);
+  }
+
   @PostMapping("/{id}/comments")
   public Object comment(Authentication auth, @PathVariable String id, @RequestBody Comment input) {
     tasks.comment(identity.actor(auth), id, input.body());

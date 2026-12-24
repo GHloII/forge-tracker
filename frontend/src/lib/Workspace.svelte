@@ -93,10 +93,10 @@
     searchInput = $state<HTMLInputElement>();
   let rowReview = $state<{ identifier: string; decision: string } | null>(null);
   let rowFeedback = $state('');
-  let revisionPreview = $state<{
-    revision: number; title: string; type: string; category: string; description: string;
-    previous_revision: number | null; next_revision: number | null;
-  } | null>(null);
+  type RevisionSummary = { revision: number; title: string; author: string; created_at: string };
+  type RevisionPreview = { revision: number; title: string; type: string; category: string; description: string };
+  let revisionHistory = $state<{ items: RevisionSummary[]; nextPage: number | null } | null>(null);
+  let revisionPreview = $state<RevisionPreview | null>(null);
   let detail = $state<Entry | null>(null),
     task = $derived<Task | null>(detail?.task ?? null),
     editing = $state(false),
@@ -498,7 +498,7 @@
       const sequence = ++detailSequence;
       const actorId = me?.id;
       error = '';
-      revisionPreview = null;
+      closeRevisionHistory();
       try {
         const data = await api<Entry>(`/tasks/${encodeURIComponent(id)}`);
         if (me?.id !== actorId || sequence !== detailSequence) return;
@@ -618,38 +618,62 @@
       }
       if (sequence !== detailSequence) return;
       editing = false;
-      revisionPreview = null;
+      closeRevisionHistory();
       await refreshTask();
     });
   }
-  async function showRevision(revision: number | null | undefined) {
-    if (!task || !revision) return;
+  function closeRevisionHistory() {
+    revisionHistory = null;
+    revisionPreview = null;
+  }
+  async function loadRevisions(page: number) {
+    if (!task) return;
+    const identifier = task.identifier;
+    await run(async () => {
+      const sequence = detailSequence;
+      const items = await api<RevisionSummary[]>(`/tasks/${identifier}/revisions?page=${page}`);
+      if (sequence !== detailSequence) return;
+      const existing = page ? revisionHistory?.items ?? [] : [];
+      const seen = new Set(existing.map(item => item.revision));
+      revisionHistory = {
+        items: [...existing, ...items.filter(item => !seen.has(item.revision))],
+        nextPage: items.length === 20 ? page + 1 : null,
+      };
+    });
+  }
+  async function showRevision(revision: number) {
+    if (!task) return;
     if (revision === task.revision) {
       revisionPreview = null;
       return;
     }
     await run(async () => {
       const sequence = detailSequence;
-      const result = await api<NonNullable<typeof revisionPreview>>(
+      const result = await api<RevisionPreview>(
         `/tasks/${task!.identifier}/revisions/${revision}`);
       if (sequence === detailSequence) revisionPreview = result;
     });
   }
   function moveRevision(direction: 'UNDO' | 'REDO') {
-    revisionPreview = null;
-    return taskAction('revisions', { direction });
+    return taskAction('revisions', { direction }, closeRevisionHistory);
   }
-  async function taskAction(action: string, body: Entry) {
+  async function taskAction(action: string, body: Entry, afterUpdate?: () => void) {
     await run(async () => {
       const identifier = task!.identifier;
+      const sequence = detailSequence;
       try {
         await api(`/tasks/${identifier}/${action}`, 'POST', {
           version: task!.version,
           ...body,
         });
+        if (sequence !== detailSequence) return;
+        afterUpdate?.();
         await refreshTask();
       } catch (failure) {
-        detail = await api(`/tasks/${identifier}`);
+        if (sequence !== detailSequence) return;
+        const latest = await api<Entry>(`/tasks/${identifier}`);
+        if (sequence !== detailSequence) return;
+        detail = latest;
         throw failure;
       }
     });
@@ -950,6 +974,7 @@
     const next = event.key === 'j' || event.key === 'ArrowDown';
     const previous = event.key === 'k' || event.key === 'ArrowUp';
     if (next || previous) {
+      if (detail || pending.detail) return;
       event.preventDefault();
       const rowButton = event.target.closest('.row-open');
       const focusedRow = rowButton?.closest('.issue-row');
@@ -961,7 +986,6 @@
       const row = document.getElementById(`row-${adjacent}`);
       row?.scrollIntoView({ block: 'nearest' });
       if (rowButton) row?.querySelector<HTMLButtonElement>('.row-open')?.focus({ preventScroll: true });
-      if (detail || pending.detail) void openTask(item.identifier);
       return;
     }
     if (event.key === 'Enter' && !event.target.closest('button,a') && tasks[focusIndex] && !detail)
@@ -1796,21 +1820,40 @@
                       title="Reapply requirements as a new revision for approval"
                       onclick={() => moveRevision('REDO')}>Redo</button>
                   {/if}
-                  <button disabled={busy} onclick={() => {
-                    if (revisionPreview) revisionPreview = null;
-                    else void showRevision(revisionNavigation?.previousRevision);
-                  }}>{revisionPreview ? 'Hide revision history' : 'Browse revisions'}</button>
+                  <button disabled={busy} aria-expanded={revisionHistory !== null} onclick={() => {
+                    if (revisionHistory) closeRevisionHistory();
+                    else void loadRevisions(0);
+                  }}>{revisionHistory ? 'Hide revision history' : 'Browse revisions'}</button>
                 </div>
               </div>
+              {#if revisionHistory}
+                <ul class="revision-list" aria-label="Saved revisions">
+                  {#each revisionHistory.items as revision (revision.revision)}
+                    <li>
+                      <button disabled={busy}
+                        aria-pressed={(revisionPreview?.revision ?? task.revision) === revision.revision}
+                        onclick={() => showRevision(revision.revision)}>
+                        <span>Revision {revision.revision}{revision.revision === task.revision ? ' · Current' : ''}</span>
+                        <strong>{revision.title}</strong>
+                        <small>{revision.author} · {date(revision.created_at)}</small>
+                      </button>
+                    </li>
+                  {/each}
+                </ul>
+                {#if revisionHistory.nextPage !== null}
+                  <button class="revision-more" disabled={busy}
+                    onclick={() => loadRevisions(revisionHistory!.nextPage!)}>Load older revisions</button>
+                {/if}
+              {/if}
               {#if revisionPreview}<div class="previous-revision">
                   <div class="revision-toolbar">
                     <h2>Revision {revisionPreview.revision}</h2>
-                    <div class="revision-actions">
-                      <button disabled={busy || !revisionPreview.previous_revision}
-                        onclick={() => showRevision(revisionPreview?.previous_revision)}>Older</button>
-                      <button disabled={busy || !revisionPreview.next_revision}
-                        onclick={() => showRevision(revisionPreview?.next_revision)}>Newer</button>
-                    </div>
+                    {#if canEdit && !task.archived}
+                      <button disabled={busy} title="Restore as a new revision for approval"
+                        onclick={() => taskAction(`revisions/${revisionPreview!.revision}/restore`, {}, closeRevisionHistory)}>
+                        Restore revision
+                      </button>
+                    {/if}
                   </div>
                   <strong>{revisionPreview.title}</strong>
                   <p class="fine">

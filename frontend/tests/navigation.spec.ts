@@ -491,7 +491,51 @@ test('system appearance follows browser changes until explicitly overridden', as
   await expect(root).toHaveAttribute('data-theme', 'dark');
 });
 
-test('arrow keys switch the open issue and preserve issue drafts', async ({ page }) => {
+test('any saved revision can be selected and restored from the history list', async ({ page }) => {
+  let restored = false;
+  await page.route('**/api/tasks/TEST-1', route => route.fulfill({ json: {
+    task: {
+      id: 1, projectId: 42, identifier: 'TEST-1', title: restored ? 'Old requirements' : 'Latest requirements',
+      description: restored ? 'An older description' : 'The live description', type: 'FEATURE', priority: 'MEDIUM',
+      status: 'BACKLOG', approval: 'PENDING', creatorId: 7, assigneeId: null, category: '', labels: '[]',
+      subscribed: false, archived: false, version: restored ? 25 : 24, revision: restored ? 25 : 24,
+      createdAt: '2026-01-01T00:00:00Z', updatedAt: '2026-01-01T00:00:00Z',
+    },
+    revisionNavigation: { undoRevision: 23, redoRevision: null, previousRevision: 23 },
+    subscribed: false, attachments: [], links: [], approvals: [],
+  } }));
+  await page.route('**/api/tasks/TEST-1/revisions?page=*', route => {
+    const pageNumber = new URL(route.request().url()).searchParams.get('page');
+    const revisions = pageNumber === '0' ? Array.from({ length: 20 }, (_, index) => 24 - index) : [4, 3, 2, 1];
+    return route.fulfill({ json: revisions.map(revision => ({
+      revision, title: revision === 1 ? 'Old requirements' : `Requirements ${revision}`,
+      author: 'Demo author', created_at: '2026-01-01T00:00:00Z',
+    })) });
+  });
+  await page.route('**/api/tasks/TEST-1/revisions/1', route => route.fulfill({
+    json: { revision: 1, title: 'Old requirements', type: 'FEATURE', category: '', description: 'An older description' },
+  }));
+  await page.route('**/api/tasks/TEST-1/revisions/1/restore', route => {
+    expect(route.request().method()).toBe('POST');
+    expect(route.request().postDataJSON()).toEqual({ version: 24 });
+    restored = true;
+    return route.fulfill({ json: {} });
+  });
+  await page.goto('/issues#task=TEST-1');
+  await page.getByRole('button', { name: 'Browse revisions' }).click();
+  const history = page.getByRole('list', { name: 'Saved revisions' });
+  await expect(history.getByRole('button', { name: /^Revision 24 · Current/ })).toHaveAttribute('aria-pressed', 'true');
+  await page.getByRole('button', { name: 'Load older revisions' }).click();
+  const oldest = history.getByRole('button', { name: /^Revision 1 Old requirements/ });
+  await oldest.click();
+  await expect(oldest).toHaveAttribute('aria-pressed', 'true');
+  await expect(page.getByText('An older description')).toBeVisible();
+  await expect(page.getByRole('heading', { name: 'Latest requirements', exact: true })).toBeVisible();
+  await page.getByRole('button', { name: 'Restore revision', exact: true }).click();
+  await expect(page.getByRole('heading', { name: 'Old requirements', exact: true })).toBeVisible();
+});
+
+test('arrow keys navigate the list without switching an open issue', async ({ page }) => {
   const first = {
     id: 1, projectId: 42, identifier: 'TEST-1', title: 'Deep-linked issue',
     description: '', type: 'FEATURE', priority: 'MEDIUM', effort: null, status: 'BACKLOG',
@@ -511,20 +555,24 @@ test('arrow keys switch the open issue and preserve issue drafts', async ({ page
   await expect(page.getByRole('heading', { name: first.title, exact: true })).toBeVisible();
   await page.getByRole('button', { name: /^Open TEST-1:/ }).focus();
   await page.keyboard.press('ArrowDown');
-  await expect(page).toHaveURL('/issues#task=TEST-2');
-  await expect(page.getByRole('heading', { name: second.title, exact: true })).toBeVisible();
-  await expect(page.getByRole('button', { name: /^Open TEST-2:/ })).toBeFocused();
+  await expect(page).toHaveURL('/issues#task=TEST-1');
+  await expect(page.getByRole('heading', { name: first.title, exact: true })).toBeVisible();
+  await expect(page.getByRole('button', { name: /^Open TEST-1:/ })).toBeFocused();
   await page.getByRole('textbox', { name: 'Search issues' }).press('ArrowUp');
-  await expect(page).toHaveURL('/issues#task=TEST-2');
+  await expect(page).toHaveURL('/issues#task=TEST-1');
   await page.getByRole('button', { name: 'Edit', exact: true }).click();
   const title = page.getByRole('textbox', { name: 'Title', exact: true });
   await title.fill('Unsaved title');
   await page.getByRole('button', { name: 'Save changes' }).press('ArrowUp');
   await expect(title).toHaveValue('Unsaved title');
-  await expect(page).toHaveURL('/issues#task=TEST-2');
-  await page.getByRole('button', { name: 'Cancel', exact: true }).click();
-  await page.keyboard.press('ArrowUp');
   await expect(page).toHaveURL('/issues#task=TEST-1');
+  await page.getByRole('button', { name: 'Cancel', exact: true }).click();
+  await page.getByRole('button', { name: 'Close issue', exact: true }).click();
+  await page.getByRole('button', { name: /^Open TEST-1:/ }).focus();
+  await page.keyboard.press('ArrowDown');
+  await expect(page.getByRole('button', { name: /^Open TEST-2:/ })).toBeFocused();
+  await page.keyboard.press('Enter');
+  await expect(page).toHaveURL('/issues#task=TEST-2');
 });
 
 test('sidebar links support opening a page in a new tab', async ({ page, context }) => {

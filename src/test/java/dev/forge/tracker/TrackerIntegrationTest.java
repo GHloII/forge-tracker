@@ -483,6 +483,30 @@ class TrackerIntegrationTest {
   }
 
   @Test
+  void anySavedRevisionCanBeRestoredAndTheRestoreCanBeUndone() throws Exception {
+    Task first = tasks.create(developer, project, input("First requirements"));
+    Task second = tasks.update(developer, first.identifier(), first.version(), input("Second requirements"));
+    Task third = tasks.update(developer, first.identifier(), second.version(), input("Third requirements"));
+    String path = "/api/tasks/" + first.identifier() + "/revisions/" + first.revision() + "/restore";
+    var request = org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post(path)
+        .contentType("application/json")
+        .content(json.writeValueAsString(Map.of("version", third.version())))
+        .with(org.springframework.security.test.web.servlet.request.SecurityMockMvcRequestPostProcessors.user(developer.username()))
+        .with(org.springframework.security.test.web.servlet.request.SecurityMockMvcRequestPostProcessors.csrf());
+    mvc.perform(request)
+        .andExpect(org.springframework.test.web.servlet.result.MockMvcResultMatchers.status().isOk())
+        .andExpect(org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath("$.title").value(first.title()))
+        .andExpect(org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath("$.revision").value(third.revision() + 1));
+    Task restored = tasks.get(developer, first.identifier());
+    Task undone = tasks.moveRevision(developer, first.identifier(), restored.version(), TaskService.RevisionDirection.UNDO);
+    assertThat(undone.title()).isEqualTo(third.title());
+    assertThat(tasks.moveRevision(developer, first.identifier(), undone.version(), TaskService.RevisionDirection.REDO).title())
+        .isEqualTo(first.title());
+    assertThat(tasks.revision(developer, first.identifier(), second.revision()))
+        .containsEntry("title", second.title());
+  }
+
+  @Test
   void issueDescriptionsAcceptLongMarkdownAndReportTheirOwnLimit() {
     String markdown = "## Requirements\n".repeat(62_500);
     Task task = tasks.create(owner, project,

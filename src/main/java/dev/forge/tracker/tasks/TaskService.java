@@ -183,21 +183,37 @@ public class TaskService {
     boolean undo = direction == RevisionDirection.UNDO;
     Integer target = undo ? navigation.undoRevision() : navigation.redoRevision();
     if (target == null) throw Problem.conflict(undo ? "Nothing to undo." : "Nothing to redo.");
-    RevisionState restored = db.one(
+    RevisionState restored = revisionState(task, target);
+    Integer current = task.revision();
+    // Keep the current snapshot on the opposite stack so another move can reverse this one.
+    return applyRevision(actor, task, target, restored, undo ? restored.undoRevision() : current,
+        undo ? current : restored.redoRevision());
+  }
+
+  public Task restoreRevision(Actor actor, String identifier, int version, int target) {
+    Task task = editable(actor, identifier, version);
+    canEdit(actor, task);
+    if (task.revision() == target) throw Problem.conflict("This revision is already current.");
+    return applyRevision(actor, task, target, revisionState(task, target), task.revision(), null);
+  }
+
+  private RevisionState revisionState(Task task, int revision) {
+    return db.optional(
         RevisionState.class,
         "SELECT title,description,type,category,undo_revision,redo_revision FROM task_revisions"
             + " WHERE task_id=? AND revision=?",
-        task.id(), target);
+        task.id(), revision).orElseThrow(Problem::missing);
+  }
+
+  private Task applyRevision(Actor actor, Task task, int target, RevisionState restored,
+      Integer undoRevision, Integer redoRevision) {
     touch(task);
     db.execute(
         "UPDATE tasks SET title=?,description=?,type=?,category=?,revision=revision+1,"
             + " approval='PENDING',status='BACKLOG' WHERE id=?",
         restored.title(), restored.description(), restored.type(), restored.category(), task.id());
-    Task updated = repository.get(identifier);
-    Integer current = task.revision();
-    // Keep the current snapshot on the opposite stack so another move can reverse this one.
-    snapshot(updated, actor, undo ? restored.undoRevision() : current,
-        undo ? current : restored.redoRevision());
+    Task updated = repository.get(task.identifier());
+    snapshot(updated, actor, undoRevision, redoRevision);
     events.emit(actor, updated, "APPROVAL_REQUESTED",
         "Restored requirements from revision " + target + "; prior approval invalidated.", true);
     return updated;

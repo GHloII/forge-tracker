@@ -1292,6 +1292,30 @@ button:has(> kbd) {
   font-size: 1rem;
   padding: 5px 8px;
 }
+.revision-list {
+  list-style: none;
+  padding: 0;
+  margin: 0 0 12px;
+  max-height: 250px;
+  overflow-y: auto;
+}
+.revision-list button {
+  display: grid;
+  gap: 3px;
+  width: 100%;
+  margin-bottom: 4px;
+  text-align: left;
+  overflow-wrap: anywhere;
+}
+.revision-list button[aria-pressed='true'] {
+  background: var(--selected);
+}
+.revision-list small {
+  color: var(--muted);
+}
+.revision-more {
+  margin-bottom: 12px;
+}
 .previous-revision {
   padding: 16px;
   border: 1px solid var(--border);
